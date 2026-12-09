@@ -82,6 +82,34 @@ export function listVisibleFolders(node, collapsedIds, depth = 0, folders = []) 
   return folders;
 }
 
+export function treeNavigationAction(root, visibleFolders, currentId, key, collapsedIds) {
+  const index = visibleFolders.findIndex(({ node }) => node.id === currentId);
+  if (index < 0) {
+    return undefined;
+  }
+  if (key === "ArrowUp" || key === "ArrowDown") {
+    const offset = key === "ArrowDown" ? 1 : -1;
+    const target = visibleFolders[Math.max(0, Math.min(visibleFolders.length - 1, index + offset))];
+    return { focusId: target.node.id };
+  }
+
+  const node = visibleFolders[index].node;
+  const childFolders = (node.children ?? []).filter(isFolder);
+  if (key === "ArrowRight" && childFolders.length > 0) {
+    return collapsedIds.has(node.id)
+      ? { focusId: node.id, collapsed: false }
+      : { focusId: childFolders[0].id };
+  }
+  if (key === "ArrowLeft") {
+    if (childFolders.length > 0 && !collapsedIds.has(node.id)) {
+      return { focusId: node.id, collapsed: true };
+    }
+    const parent = findParent(root, node.id);
+    return parent ? { focusId: parent.id } : undefined;
+  }
+  return undefined;
+}
+
 export function findNode(node, id) {
   if (node.id === id) {
     return node;
@@ -139,36 +167,6 @@ export function moveSelectionIndex(currentIndex, direction, itemCount) {
   return Math.max(0, Math.min(start + direction, itemCount - 1));
 }
 
-export function moveGridSelectionIndex(rects, currentIndex, direction) {
-  if (currentIndex < 0 || currentIndex >= rects.length) {
-    return moveSelectionIndex(currentIndex, direction, rects.length);
-  }
-  const current = rects[currentIndex];
-  const currentX = current.left + current.width / 2;
-  const currentY = current.top + current.height / 2;
-  let bestIndex = currentIndex;
-  let bestVerticalDistance = Infinity;
-  let bestHorizontalDistance = Infinity;
-  for (const [index, rect] of rects.entries()) {
-    const x = rect.left + rect.width / 2;
-    const y = rect.top + rect.height / 2;
-    const verticalDistance = (y - currentY) * direction;
-    if (verticalDistance <= 1) {
-      continue;
-    }
-    const horizontalDistance = Math.abs(x - currentX);
-    if (
-      verticalDistance < bestVerticalDistance ||
-      (verticalDistance === bestVerticalDistance && horizontalDistance < bestHorizontalDistance)
-    ) {
-      bestIndex = index;
-      bestVerticalDistance = verticalDistance;
-      bestHorizontalDistance = horizontalDistance;
-    }
-  }
-  return bestIndex;
-}
-
 export function updateSelection(
   itemCount,
   selectedIndexes,
@@ -207,22 +205,18 @@ export function updateSelection(
   return { selectedIndexes: [index], anchorIndex: index };
 }
 
-const sortFields = new Set(["native", "name", "dateAdded", "url"]);
+const sortFields = new Set(["name", "dateAdded", "url"]);
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
 export function normalizeSortSettings(settings) {
   return {
-    by: sortFields.has(settings?.by) ? settings.by : "native",
+    by: sortFields.has(settings?.by) ? settings.by : "name",
     direction: settings?.direction === "desc" ? "desc" : "asc",
   };
 }
 
 export function sortBookmarkNodes(nodes, settings) {
   const { by, direction } = normalizeSortSettings(settings);
-  if (by === "native") {
-    return [...nodes];
-  }
-
   const factor = direction === "desc" ? -1 : 1;
   return nodes
     .map((node, originalIndex) => ({ node, originalIndex }))

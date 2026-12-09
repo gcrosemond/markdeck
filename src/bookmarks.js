@@ -12,15 +12,16 @@ import {
   listFolders,
   listFolderPaths,
   listVisibleFolders,
-  moveGridSelectionIndex,
   moveSelectionIndex,
   nativeBookmarkId,
   normalizeCustomIcon,
   normalizeSortSettings,
   sortBookmarkNodes,
+  treeNavigationAction,
   updateSelection,
 } from "./bookmarks-model.js";
 import {
+  anchoredBookmarkOrder,
   copyBookmarkNodes,
   copyBookmarks,
   moveBookmarks,
@@ -119,7 +120,7 @@ const bookmarkSearch = document.querySelector("#bookmark-search");
 const closeSearchButton = document.querySelector("#close-search");
 const sortBy = document.querySelector("#sort-by");
 const sortDirection = document.querySelector("#sort-direction");
-const applySortButton = document.querySelector("#apply-sort");
+const sortBookmarksButton = document.querySelector("#sort-bookmarks");
 const viewModeButtons = [...document.querySelectorAll("[data-view-mode]")];
 const layoutModeSelect = document.querySelector("#layout-mode");
 const contextMenu = document.querySelector("#bookmark-menu");
@@ -277,7 +278,7 @@ function closeSearch() {
 
 function visibleNodes(folder) {
   if (!searchState) {
-    return sortBookmarkNodes(folder.children ?? [], sortSettings);
+    return [...(folder.children ?? [])];
   }
 
   if (searchState.scope === "all" && !searchState.query) {
@@ -286,10 +287,7 @@ function visibleNodes(folder) {
 
   const candidates =
     searchState.scope === "all" ? flattenBookmarkNodes(viewRoot) : folder.children ?? [];
-  return sortBookmarkNodes(
-    filterBookmarkNodes(candidates, searchState.query),
-    sortSettings,
-  );
+  return filterBookmarkNodes(candidates, searchState.query);
 }
 
 function rulesViewRoot() {
@@ -366,37 +364,38 @@ function extendTypeaheadBuffer(character) {
 function syncSortControls() {
   sortBy.value = sortSettings.by;
   sortDirection.value = sortSettings.direction;
-  sortDirection.disabled = sortSettings.by === "native";
   const folder = viewRoot && findNode(viewRoot, selectedFolderId);
-  applySortButton.disabled =
+  const physicalFolder = folder && findNode(
+    root,
+    folder.virtual ? folder.physicalParentId : folder.id,
+  );
+  const disabled =
     applyingSort ||
-    sortSettings.by === "native" ||
     Boolean(searchState) ||
     !folder ||
     folder.id === root?.id ||
-    folder.virtual ||
     folder.unmodifiable ||
-    !findNode(root, folder.id);
+    !physicalFolder ||
+    physicalFolder.unmodifiable;
+  sortBy.disabled = disabled;
+  sortDirection.disabled = disabled;
+  sortBookmarksButton.disabled = disabled;
 }
 
-function applySortControls() {
-  const view = root ? captureViewState() : undefined;
+function saveSortControls() {
   sortSettings = normalizeSortSettings({
     by: sortBy.value,
     direction: sortDirection.value,
   });
-  syncSortControls();
   chrome.storage.local.set({ bookmarkSort: sortSettings }).catch(console.error);
+}
 
-  if (!root || selectedFolderId === undefined) {
+async function sortCurrentFolder() {
+  if (applyingSort) {
     return;
   }
-
-  selectFolder(selectedFolderId);
-  if (view) {
-    restoreViewState({ ...view, listScrollTop: 0 });
-    getItems()[activeIndex]?.scrollIntoView({ block: "nearest" });
-  }
+  saveSortControls();
+  await applyStoredSort();
 }
 
 function underlyingNodeIds(node) {
@@ -410,43 +409,69 @@ function underlyingNodeIds(node) {
 
 async function applyStoredSort() {
   const folder = findNode(viewRoot, selectedFolderId);
-  const physicalFolder = folder && findNode(root, folder.id);
+  const physicalFolder = folder && findNode(
+    root,
+    folder.virtual ? folder.physicalParentId : folder.id,
+  );
   if (
     applyingSort ||
-    sortSettings.by === "native" ||
     searchState ||
     !folder ||
-    folder.virtual ||
     folder.unmodifiable ||
-    !physicalFolder
+    folder.id === root.id ||
+    !physicalFolder ||
+    physicalFolder.unmodifiable
   ) {
     return;
   }
 
-  const bookmarkIds = sortBookmarkNodes(folder.children ?? [], sortSettings)
-    .flatMap(underlyingNodeIds);
   const physicalIds = (physicalFolder.children ?? []).map((node) => node.id);
-  if (
-    bookmarkIds.length !== physicalIds.length ||
-    new Set(bookmarkIds).size !== physicalIds.length ||
-    physicalIds.some((id) => !bookmarkIds.includes(id))
-  ) {
-    setStatus("This view cannot be applied to the underlying bookmark order", 5_000);
+  let order;
+  if (folder.virtual) {
+    const orderedVisibleIds = sortBookmarkNodes(
+      (folder.children ?? []).filter((node) => node.url),
+      sortSettings,
+    ).map((node) => nativeBookmarkId(node));
+    if (orderedVisibleIds.length < 2) {
+      setStatus("There is nothing to reorder", 3_000);
+      return;
+    }
+    order = anchoredBookmarkOrder(physicalIds, orderedVisibleIds);
+  } else {
+    const bookmarkIds = sortBookmarkNodes(folder.children ?? [], sortSettings)
+      .flatMap(underlyingNodeIds);
+    if (
+      bookmarkIds.length === physicalIds.length &&
+      new Set(bookmarkIds).size === physicalIds.length &&
+      physicalIds.every((id) => bookmarkIds.includes(id))
+    ) {
+      order = { bookmarkIds, startIndex: 0 };
+    }
+  }
+  if (!order) {
+    setStatus("This folder cannot be reordered safely", 5_000);
+    return;
+  }
+  if (order.bookmarkIds.length < 2) {
+    setStatus("There is nothing to reorder", 3_000);
     return;
   }
 
   applyingSort = true;
   syncSortControls();
-  setStatus(`Applying ${sortBy.options[sortBy.selectedIndex].text.toLowerCase()} order…`);
+  setStatus(`Sorting by ${sortBy.options[sortBy.selectedIndex].text.toLowerCase()}…`);
   try {
-    const result = await reorderBookmarks(bookmarkIds, physicalFolder.id, chrome);
-    sortSettings = normalizeSortSettings();
-    chrome.storage.local.set({ bookmarkSort: sortSettings }).catch(console.error);
-    await refreshBookmarks(selectedFolderId);
+    const result = await reorderBookmarks(
+      order.bookmarkIds,
+      physicalFolder.id,
+      chrome,
+      order.startIndex,
+    );
+    await refreshBookmarks(selectedFolderId, { preserveView: true });
     setStatus(
       result.failures.length > 0
-        ? `Reordered ${result.movedIds.length} of ${bookmarkIds.length} items`
-        : `Bookmark order updated`,
+        ? `Reordered ${result.movedIds.length} of ${order.bookmarkIds.length} items`
+        : `Items reordered`,
       4_000,
     );
   } finally {
@@ -2673,21 +2698,42 @@ function openItem(node) {
   if (node.url) {
     chrome.tabs.create({ url: node.url }).catch(console.error);
   } else {
+    clearTypeaheadBuffer();
     resetSearch();
     selectFolder(node.id);
     bookmarkList.focus();
   }
 }
 
-function goToParentFolder() {
+function focusTreeFolder(id) {
+  showBookmarksPage();
+  clearTypeaheadBuffer();
+  resetSearch();
+  if (!selectFolder(id)) {
+    return false;
+  }
+  folderTree
+    .querySelector(`.folder-button[data-id="${CSS.escape(id)}"]`)
+    ?.focus({ preventScroll: true });
+  return true;
+}
+
+function goToParentFolder({ focusTree = false } = {}) {
+  clearTypeaheadBuffer();
   const childFolderId = selectedFolderId;
   const parent = findParent(viewRoot, childFolderId);
   if (!parent) {
-    return;
+    return false;
   }
   resetSearch();
   if (!selectFolder(parent.id)) {
-    return;
+    return false;
+  }
+  if (focusTree) {
+    folderTree
+      .querySelector(`.folder-button[data-id="${CSS.escape(parent.id)}"]`)
+      ?.focus({ preventScroll: true });
+    return true;
   }
 
   const childIndex = getItems().findIndex((item) => item.dataset.id === childFolderId);
@@ -2695,6 +2741,22 @@ function goToParentFolder() {
     applySelection(childIndex);
   } else {
     bookmarkList.focus();
+  }
+  return true;
+}
+
+function setFolderCollapsed(id, collapsed, { focus = false } = {}) {
+  if (collapsed) {
+    collapsedFolderIds.add(id);
+  } else {
+    collapsedFolderIds.delete(id);
+  }
+  chrome.storage.local.set({ collapsedFolderIds: [...collapsedFolderIds] }).catch(console.error);
+  renderFolderTree();
+  if (focus) {
+    folderTree
+      .querySelector(`.folder-button[data-id="${CSS.escape(id)}"]`)
+      ?.focus({ preventScroll: true });
   }
 }
 
@@ -2720,23 +2782,21 @@ function renderFolderTree() {
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "tree-toggle";
+    toggle.tabIndex = -1;
     toggle.disabled = childFolders.length === 0;
     toggle.textContent = collapsedFolderIds.has(node.id) ? "▶" : "▼";
     toggle.setAttribute("aria-label", `${collapsedFolderIds.has(node.id) ? "Expand" : "Collapse"} ${folderName(node)}`);
     toggle.addEventListener("click", () => {
-      if (collapsedFolderIds.has(node.id)) {
-        collapsedFolderIds.delete(node.id);
-      } else {
-        collapsedFolderIds.add(node.id);
-      }
-      chrome.storage.local.set({ collapsedFolderIds: [...collapsedFolderIds] }).catch(console.error);
-      renderFolderTree();
+      setFolderCollapsed(node.id, !collapsedFolderIds.has(node.id));
     });
 
     const button = document.createElement("button");
     button.type = "button";
     button.className = "folder-button";
     button.dataset.id = node.id;
+    if (childFolders.length > 0) {
+      button.setAttribute("aria-expanded", String(!collapsedFolderIds.has(node.id)));
+    }
     const icon = document.createElement("span");
     icon.className = "tree-folder-icon";
     icon.setAttribute("aria-hidden", "true");
@@ -2773,6 +2833,40 @@ function renderFolderTree() {
   selected?.setAttribute("aria-current", "page");
   renderGlobalRuleTree();
 }
+
+folderTree.addEventListener("keydown", (event) => {
+  const button = event.target.closest?.(".folder-button[data-id]");
+  if (!button) {
+    return;
+  }
+  if (event.key === "Backspace") {
+    event.preventDefault();
+    if (selectedFolderId !== button.dataset.id) {
+      selectFolder(button.dataset.id);
+    }
+    goToParentFolder({ focusTree: true });
+    return;
+  }
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+    return;
+  }
+  const action = treeNavigationAction(
+    viewRoot,
+    listVisibleFolders(viewRoot, collapsedFolderIds),
+    button.dataset.id,
+    event.key,
+    collapsedFolderIds,
+  );
+  if (!action) {
+    return;
+  }
+  event.preventDefault();
+  if (action.collapsed !== undefined) {
+    setFolderCollapsed(action.focusId, action.collapsed, { focus: true });
+  } else {
+    focusTreeFolder(action.focusId);
+  }
+});
 
 function showError(message) {
   folderTitle.textContent = "Bookmarks unavailable";
@@ -3393,13 +3487,6 @@ bookmarkList.addEventListener("keydown", (event) => {
     return;
   }
 
-  if (event.key === "Backspace" && typeaheadBuffer) {
-    event.preventDefault();
-    typeaheadBuffer = typeaheadBuffer.slice(0, -1);
-    renderTypeaheadBuffer();
-    return;
-  }
-
   const isPrintable =
     event.key.length === 1 &&
     !event.metaKey &&
@@ -3420,6 +3507,7 @@ bookmarkList.addEventListener("keydown", (event) => {
     !event.altKey
   ) {
     event.preventDefault();
+    clearTypeaheadBuffer();
     goToParentFolder();
     return;
   }
@@ -3438,12 +3526,17 @@ bookmarkList.addEventListener("keydown", (event) => {
     return;
   }
 
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+  if (event.key === "ArrowLeft") {
     event.preventDefault();
-    const direction = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = moveSelectionIndex(activeIndex, direction, items.length);
-    if (nextIndex >= 0) {
-      applySelection(nextIndex, { extend: event.shiftKey });
+    goToParentFolder();
+    return;
+  }
+
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    const node = findNode(viewRoot, items[activeIndex]?.dataset.id);
+    if (node && isFolder(node)) {
+      openItem(node);
     }
     return;
   }
@@ -3451,13 +3544,7 @@ bookmarkList.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
     const direction = event.key === "ArrowDown" ? 1 : -1;
-    const nextIndex = layoutMode === "list"
-      ? moveSelectionIndex(activeIndex, direction, items.length)
-      : moveGridSelectionIndex(
-          items.map((item) => item.getBoundingClientRect()),
-          activeIndex,
-          direction,
-        );
+    const nextIndex = moveSelectionIndex(activeIndex, direction, items.length);
     if (nextIndex >= 0) {
       applySelection(nextIndex, { extend: event.shiftKey });
     }
@@ -3480,14 +3567,14 @@ bookmarkList.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("blur", hideContextMenu);
-sortBy.addEventListener("change", applySortControls);
-sortDirection.addEventListener("change", applySortControls);
-applySortButton.addEventListener("click", () => {
-  applyStoredSort().catch((error) => {
+sortBy.addEventListener("change", saveSortControls);
+sortDirection.addEventListener("change", saveSortControls);
+sortBookmarksButton.addEventListener("click", () => {
+  sortCurrentFolder().catch((error) => {
     console.error(error);
     applyingSort = false;
     syncSortControls();
-    setStatus("Could not update bookmark order", 5_000);
+    setStatus("Could not reorder items", 5_000);
   });
 });
 for (const button of viewModeButtons) {

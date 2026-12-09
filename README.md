@@ -120,11 +120,17 @@ a virtual folder updates the corresponding part of its source title. Renaming
 a source-backed virtual folder updates every affected bookmark; renaming a
 synthetic folder such as `downloaded` updates the rule output that created it.
 After saving, focus stays on the renamed row so arrow navigation can continue.
+Up and Down move sequentially through items in every layout. Left opens the
+parent folder and Right opens the selected folder. In the folder tree, Left and
+Right collapse, expand, or move between hierarchy levels. Backspace always
+opens the parent folder from either the list or tree.
 
-Sort controls preview name, date, or URL ordering. **Apply order** writes that
-ordering back to the selected Chrome bookmark folder and returns the view to
-native bookmark order. It is intentionally unavailable for searches, the root,
-and virtual folders.
+Choose name, date, or URL ordering and press **Sort** to write it back to the
+selected Chrome bookmark folder. The dropdowns only configure the order, so the
+same sort can be applied repeatedly. In a virtual folder, only its directly
+visible bookmarks are reordered; they become consecutive from their earliest
+previous native position. Sorting is intentionally unavailable for searches and
+the root.
 
 ## Project structure
 

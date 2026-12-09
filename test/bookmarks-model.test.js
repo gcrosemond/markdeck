@@ -16,11 +16,11 @@ import {
   listFolderPaths,
   listVisibleFolders,
   moveSelectionIndex,
-  moveGridSelectionIndex,
   normalizeCustomIcon,
   nativeBookmarkId,
   normalizeSortSettings,
   sortBookmarkNodes,
+  treeNavigationAction,
   updateSelection,
 } from "../src/bookmarks-model.js";
 
@@ -65,6 +65,27 @@ test("lists only expanded tree folders", () => {
     listVisibleFolders(tree, new Set(["1"])).map(({ node, depth }) => [node.id, depth]),
     [["0", 0], ["1", 1]],
   );
+});
+
+test("navigates and folds the visible folder tree", () => {
+  const visible = listVisibleFolders(tree, new Set());
+  assert.deepEqual(treeNavigationAction(tree, visible, "1", "ArrowRight", new Set()), {
+    focusId: "2",
+  });
+  assert.deepEqual(treeNavigationAction(tree, visible, "1", "ArrowLeft", new Set()), {
+    focusId: "1",
+    collapsed: true,
+  });
+  assert.deepEqual(treeNavigationAction(tree, visible, "1", "ArrowRight", new Set(["1"])), {
+    focusId: "1",
+    collapsed: false,
+  });
+  assert.deepEqual(treeNavigationAction(tree, visible, "2", "ArrowLeft", new Set()), {
+    focusId: "1",
+  });
+  assert.deepEqual(treeNavigationAction(tree, visible, "1", "ArrowDown", new Set()), {
+    focusId: "2",
+  });
 });
 
 test("finds any bookmark tree node by id", () => {
@@ -121,19 +142,6 @@ test("moves the active index within list bounds", () => {
   assert.equal(moveSelectionIndex(-1, 1, 0), -1);
 });
 
-test("moves vertically between visual grid rows", () => {
-  const rects = [
-    { left: 0, top: 0, width: 100, height: 100 },
-    { left: 110, top: 0, width: 100, height: 100 },
-    { left: 220, top: 0, width: 100, height: 100 },
-    { left: 0, top: 110, width: 100, height: 100 },
-    { left: 110, top: 110, width: 100, height: 100 },
-  ];
-  assert.equal(moveGridSelectionIndex(rects, 1, 1), 4);
-  assert.equal(moveGridSelectionIndex(rects, 4, -1), 1);
-  assert.equal(moveGridSelectionIndex(rects, 4, 1), 4);
-});
-
 test("supports single, toggle, and range selection", () => {
   assert.deepEqual(updateSelection(5, [], 2), {
     selectedIndexes: [2],
@@ -163,7 +171,7 @@ test("normalizes persisted sort settings", () => {
     direction: "desc",
   });
   assert.deepEqual(normalizeSortSettings({ by: "unknown", direction: "sideways" }), {
-    by: "native",
+    by: "name",
     direction: "asc",
   });
 });
@@ -183,10 +191,6 @@ test("sorts folders before bookmarks in either direction", () => {
   assert.deepEqual(
     sortBookmarkNodes(nodes, { by: "dateAdded", direction: "desc" }).map((node) => node.id),
     ["2", "4", "1", "3"],
-  );
-  assert.deepEqual(
-    sortBookmarkNodes(nodes, { by: "native", direction: "desc" }).map((node) => node.id),
-    ["1", "2", "3", "4"],
   );
 });
 

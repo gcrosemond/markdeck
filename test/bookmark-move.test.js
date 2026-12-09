@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  anchoredBookmarkOrder,
   copyBookmarkNodes,
   copyBookmarks,
   moveBookmarks,
   parseDraggedBookmarkIds,
   reorderBookmarks,
 } from "../src/bookmark-move.js";
+
+test("anchors a visible bookmark group at its earliest native position", () => {
+  assert.deepEqual(
+    anchoredBookmarkOrder(["other-1", "b", "other-2", "a", "c"], ["a", "b", "c"]),
+    { bookmarkIds: ["a", "b", "c"], startIndex: 1 },
+  );
+  assert.equal(anchoredBookmarkOrder(["a"], ["missing"]), undefined);
+});
 
 test("validates and deduplicates dragged bookmark IDs", () => {
   assert.deepEqual(parseDraggedBookmarkIds('["1","2","1"]'), ["1", "2"]);
@@ -32,6 +41,31 @@ test("persists bookmark order by moving each item to its final index", async () 
     ["1", { parentId: "folder", index: 1 }],
     ["2", { parentId: "folder", index: 2 }],
   ]);
+});
+
+test("persists a bookmark group from a native anchor", async () => {
+  const calls = [];
+  const browser = { bookmarks: { move: async (id, destination) => calls.push([id, destination]) } };
+
+  await reorderBookmarks(["a", "b"], "folder", browser, 3);
+
+  assert.deepEqual(calls, [
+    ["a", { parentId: "folder", index: 3 }],
+    ["b", { parentId: "folder", index: 4 }],
+  ]);
+});
+
+test("makes a nonconsecutive visible group consecutive after sorting", async () => {
+  const items = ["other-1", "b", "other-2", "a", "c"];
+  const browser = { bookmarks: { move: async (id, { index }) => {
+    items.splice(items.indexOf(id), 1);
+    items.splice(index, 0, id);
+  } } };
+  const order = anchoredBookmarkOrder(items, ["a", "b", "c"]);
+
+  await reorderBookmarks(order.bookmarkIds, "folder", browser, order.startIndex);
+
+  assert.deepEqual(items, ["other-1", "a", "b", "c", "other-2"]);
 });
 
 test("moves bookmarks sequentially and reports failures", async () => {

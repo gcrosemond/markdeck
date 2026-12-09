@@ -29,12 +29,24 @@ export async function moveBookmarks(bookmarkIds, parentId, browser) {
   return { movedIds, failures };
 }
 
-export async function reorderBookmarks(bookmarkIds, parentId, browser) {
+export function anchoredBookmarkOrder(nativeIds, orderedVisibleIds) {
+  const nativeIndexes = new Map(nativeIds.map((id, index) => [id, index]));
+  const bookmarkIds = [...new Set(orderedVisibleIds)].filter((id) => nativeIndexes.has(id));
+  if (bookmarkIds.length !== new Set(orderedVisibleIds).size || bookmarkIds.length === 0) {
+    return undefined;
+  }
+  return {
+    bookmarkIds,
+    startIndex: Math.min(...bookmarkIds.map((id) => nativeIndexes.get(id))),
+  };
+}
+
+export async function reorderBookmarks(bookmarkIds, parentId, browser, startIndex = 0) {
   const movedIds = [];
   const failures = [];
   for (const [index, id] of bookmarkIds.entries()) {
     try {
-      await browser.bookmarks.move(id, { parentId, index });
+      await browser.bookmarks.move(id, { parentId, index: startIndex + index });
       movedIds.push(id);
     } catch (error) {
       failures.push({

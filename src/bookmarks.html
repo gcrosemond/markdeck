@@ -76,7 +76,6 @@
             <button id="folder-rules" class="secondary-button" type="button">Folder rules…</button>
             <div class="sort-controls" aria-label="Sort bookmarks">
               <select id="sort-by" aria-label="Sort bookmarks by">
-                <option value="native">Bookmark order</option>
                 <option value="name">Name</option>
                 <option value="dateAdded">Date added</option>
                 <option value="url">URL</option>
@@ -85,7 +84,7 @@
                 <option value="asc">Ascending</option>
                 <option value="desc">Descending</option>
               </select>
-              <button id="apply-sort" class="secondary-button" type="button">Apply order</button>
+              <button id="sort-bookmarks" class="secondary-button" type="button">Sort</button>
             </div>
           </div>
         </header>
@@ -143,7 +142,7 @@
         </article>
         <article>
           <h3>Views and ordering</h3>
-          <p>Regular applies organization rules; Plain shows Chrome's source bookmarks. List, Tiles, and Cards change presentation. Sorting previews an order; Apply order writes it to Chrome.</p>
+          <p>Regular applies organization rules; Plain shows Chrome's source bookmarks. List, Tiles, and Cards change presentation. Choose an order and press Sort to update Chrome's underlying bookmark order.</p>
         </article>
         <article>
           <h3>Rules</h3>
@@ -156,10 +155,11 @@
       </section>
       <section id="keyboard-help" class="help-content keyboard-shortcuts" hidden>
         <dl>
-          <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Move to the previous or next item</dd></div>
-          <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move vertically through lists, tiles, or cards</dd></div>
-          <div><dt><kbd>Shift</kbd> + arrow</dt><dd>Extend the selection while moving</dd></div>
-          <div><dt><kbd>Backspace</kbd></dt><dd>Open the parent folder</dd></div>
+          <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move to the previous or next item</dd></div>
+          <div><dt><kbd>←</kbd></dt><dd>Open the parent folder; collapse a focused tree folder</dd></div>
+          <div><dt><kbd>→</kbd></dt><dd>Open a selected folder; expand a focused tree folder</dd></div>
+          <div><dt><kbd>Shift</kbd> + <kbd>↑</kbd>/<kbd>↓</kbd></dt><dd>Extend the selection while moving</dd></div>
+          <div><dt><kbd>Backspace</kbd></dt><dd>Open the parent folder from the list or tree</dd></div>
           <div><dt><kbd>Delete</kbd> / <kbd>Fn</kbd> + <kbd>Backspace</kbd></dt><dd>Delete the selection</dd></div>
           <div><dt><kbd>Enter</kbd></dt><dd>Rename the selected item</dd></div>
           <div><dt>Type</dt><dd>Jump to an item by title prefix</dd></div>
