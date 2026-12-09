@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Markdeck",
+  "description": "A better way to organize and manage your bookmarks.",
+  "version": "0.1.0",
+  "permissions": [
+    "bookmarks",
+    "favicon",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "src/bookmark-editor-content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_title": "Open Markdeck"
+  }
+}
+

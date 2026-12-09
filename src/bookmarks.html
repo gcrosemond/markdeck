@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Markdeck</title>
+    <link rel="stylesheet" href="bookmarks.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="bookmarks.html" aria-label="Markdeck home">
+        <span class="brand-mark" aria-hidden="true">M</span>
+        <span>Markdeck</span>
+      </a>
+      <button
+        id="help-toggle"
+        class="help-toggle"
+        type="button"
+        aria-label="Show interface help"
+        aria-controls="help-panel"
+        aria-expanded="false"
+      >?</button>
+    </header>
+
+    <main class="layout">
+      <aside class="sidebar">
+        <section class="tree-rules-section">
+          <button id="rules-navigation" class="folder-button rules-navigation" type="button">
+            <span class="tree-folder-icon" aria-hidden="true">⚙</span>
+            <span class="tree-folder-name">Organization Rules</span>
+          </button>
+          <button id="bookmarking-rules-navigation" class="folder-button rules-navigation" type="button">
+            <span class="tree-folder-icon" aria-hidden="true">★</span>
+            <span class="tree-folder-name">Bookmarking Rules</span>
+          </button>
+          <button id="page-rules-navigation" class="folder-button rules-navigation" type="button">
+            <span class="tree-folder-icon" aria-hidden="true">◉</span>
+            <span class="tree-folder-name">Page Rules</span>
+          </button>
+        </section>
+        <section class="tree-folders-section">
+          <h2>Folders</h2>
+          <nav id="folder-tree" aria-label="Bookmark folders"></nav>
+        </section>
+      </aside>
+
+      <section class="content" aria-labelledby="folder-title">
+        <header class="content-header">
+          <div>
+            <p class="eyebrow">Bookmarks</p>
+            <h1 id="folder-title">Loading…</h1>
+            <nav id="breadcrumbs" class="breadcrumbs" aria-label="Current folder"></nav>
+          </div>
+          <div id="search-shell" class="search-shell" hidden>
+            <label id="search-scope" for="bookmark-search">This folder</label>
+            <input
+              id="bookmark-search"
+              type="search"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="close-search" type="button" aria-label="Close search">×</button>
+          </div>
+          <div class="content-actions">
+            <p id="item-count" class="item-count" aria-live="polite"></p>
+            <div class="view-switch" aria-label="Bookmark view">
+              <button type="button" data-view-mode="rules" aria-pressed="true">Regular</button>
+              <button type="button" data-view-mode="plain" aria-pressed="false">Plain</button>
+            </div>
+            <select id="layout-mode" class="layout-select" aria-label="Layout">
+              <option value="list">List</option>
+              <option value="tiles">Tiles</option>
+              <option value="gallery">Cards</option>
+            </select>
+            <button id="folder-rules" class="secondary-button" type="button">Folder rules…</button>
+            <div class="sort-controls" aria-label="Sort bookmarks">
+              <select id="sort-by" aria-label="Sort bookmarks by">
+                <option value="native">Bookmark order</option>
+                <option value="name">Name</option>
+                <option value="dateAdded">Date added</option>
+                <option value="url">URL</option>
+              </select>
+              <select id="sort-direction" aria-label="Sort direction">
+                <option value="asc">Ascending</option>
+                <option value="desc">Descending</option>
+              </select>
+              <button id="apply-sort" class="secondary-button" type="button">Apply order</button>
+            </div>
+          </div>
+        </header>
+        <section id="rules-page" class="rules-page" hidden>
+          <header>
+            <div>
+              <p id="rules-page-eyebrow" class="eyebrow">Global</p>
+              <h1 id="rules-page-title">Organization Rules</h1>
+              <p id="rules-page-intro" class="rules-intro">Rules run from top to bottom and affect every bookmark folder.</p>
+            </div>
+            <button id="add-rule" class="primary-button" type="button">Add rule</button>
+          </header>
+          <div id="rules-page-list" class="rules-page-list"></div>
+        </section>
+        <div
+          id="bookmark-list"
+          class="bookmark-list"
+          role="listbox"
+          aria-label="Bookmarks"
+          aria-multiselectable="true"
+          tabindex="0"
+        ></div>
+        <div id="statusbar" class="statusbar" role="status" aria-live="polite">
+          <span id="status-message"></span>
+          <span id="command-status" class="mode-status" hidden></span>
+          <span id="typeahead-status" class="typeahead-status" hidden></span>
+          <button
+            id="keyboard-help-toggle"
+            class="keyboard-help-toggle"
+            type="button"
+            aria-label="Show keyboard shortcuts"
+            aria-controls="help-panel"
+            aria-expanded="false"
+          >⌨</button>
+        </div>
+      </section>
+    </main>
+
+    <aside id="help-panel" class="help-panel" aria-labelledby="help-title" tabindex="-1" hidden>
+      <header>
+        <div>
+          <p class="eyebrow">Help</p>
+          <h2 id="help-title">Using Markdeck</h2>
+        </div>
+        <button id="help-close" type="button" aria-label="Close help">×</button>
+      </header>
+      <section id="interface-help" class="help-content">
+        <article>
+          <h3>Navigate</h3>
+          <p>Use the folder tree and breadcrumbs to move around. Fold tree folders without changing the open folder.</p>
+        </article>
+        <article>
+          <h3>Select and organize</h3>
+          <p>Click to select, use modifier keys for multiple items, and drag bookmarks onto folders to move them. Right-click for folder, icon, and favicon actions.</p>
+        </article>
+        <article>
+          <h3>Views and ordering</h3>
+          <p>Regular applies organization rules; Plain shows Chrome's source bookmarks. List, Tiles, and Cards change presentation. Sorting previews an order; Apply order writes it to Chrome.</p>
+        </article>
+        <article>
+          <h3>Rules</h3>
+          <p>Organization Rules create the virtual hierarchy. Folder Rules override their state and propagate through physical and virtual folders. Bookmarking Rules enrich bookmarks as they are saved. Page Rules change bookmarked pages while they are open.</p>
+        </article>
+        <article>
+          <h3>Custom artwork</h3>
+          <p>Assign an emoji or image from an item's right-click menu. Cards emphasize artwork, and the image editor lets you drag the crop and adjust zoom.</p>
+        </article>
+      </section>
+      <section id="keyboard-help" class="help-content keyboard-shortcuts" hidden>
+        <dl>
+          <div><dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Move to the previous or next item</dd></div>
+          <div><dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move vertically through lists, tiles, or cards</dd></div>
+          <div><dt><kbd>Shift</kbd> + arrow</dt><dd>Extend the selection while moving</dd></div>
+          <div><dt><kbd>Backspace</kbd></dt><dd>Open the parent folder</dd></div>
+          <div><dt><kbd>Delete</kbd> / <kbd>Fn</kbd> + <kbd>Backspace</kbd></dt><dd>Delete the selection</dd></div>
+          <div><dt><kbd>Enter</kbd></dt><dd>Rename the selected item</dd></div>
+          <div><dt>Type</dt><dd>Jump to an item by title prefix</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Clear type-ahead or close the active help</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + <kbd>K</kbd>, then <kbd>F</kbd></dt><dd>Search the current folder</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + <kbd>K</kbd>, then <kbd>A</kbd></dt><dd>Search all bookmarks</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + <kbd>A</kbd></dt><dd>Select all visible items</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + <kbd>C</kbd>/<kbd>X</kbd>/<kbd>V</kbd></dt><dd>Copy, cut, or paste bookmarks</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + click</dt><dd>Toggle an item in the selection</dd></div>
+          <div><dt><kbd>Shift</kbd> + click</dt><dd>Select a range</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + drag</dt><dd>Copy bookmarks to another folder</dd></div>
+          <div><dt>Double-click</dt><dd>Open a bookmark or folder</dd></div>
+          <div><dt><kbd>⌘/Ctrl</kbd> + <kbd>D</kbd></dt><dd>Open Markdeck's editor from a webpage</dd></div>
+        </dl>
+      </section>
+    </aside>
+
+    <div id="bookmark-menu" class="context-menu" role="menu" hidden>
+      <button id="context-edit" type="button" role="menuitem">Edit</button>
+      <button id="context-edit-raw" type="button" role="menuitem">Edit raw name</button>
+      <button id="context-delete" type="button" role="menuitem">Delete</button>
+      <hr role="separator" />
+      <button id="context-cut" type="button" role="menuitem">Cut</button>
+      <button id="context-copy" type="button" role="menuitem">Copy</button>
+      <button id="context-paste" type="button" role="menuitem">Paste</button>
+      <hr role="separator" />
+      <button id="pick-custom-icon" type="button" role="menuitem">Choose custom icon</button>
+      <button id="refresh-favicon" type="button" role="menuitem">Refresh favicon</button>
+      <hr role="separator" />
+      <button id="context-open-tab" type="button" role="menuitem">Open in new tab</button>
+      <button id="context-open-window" type="button" role="menuitem">Open in new window</button>
+      <button id="context-open-group" type="button" role="menuitem">Open in new tab group</button>
+      <button id="context-open-private" type="button" role="menuitem">Open in private window</button>
+      <button id="context-open-split" type="button" role="menuitem">Open in split view</button>
+    </div>
+    <dialog id="icon-dialog" class="rules-dialog icon-dialog">
+      <form id="icon-form" method="dialog">
+        <header>
+          <div>
+            <p class="eyebrow">Custom icon</p>
+            <h2 id="icon-item-name"></h2>
+          </div>
+          <button class="icon-button" value="cancel" aria-label="Close">×</button>
+        </header>
+        <section>
+          <div class="crop-workspace">
+            <span id="context-icon-preview" class="image-crop-preview" aria-label="Drag image to reposition it"></span>
+            <label class="zoom-control">
+              <span>Zoom</span>
+              <input id="icon-crop-zoom" type="range" min="1" max="3" step="0.05" value="1" />
+            </label>
+          </div>
+          <p class="crop-help">Drag the image to adjust its crop.</p>
+          <div class="setting-row">
+            <input id="context-icon-value" placeholder="Emoji or image URL" />
+            <label class="file-button">Choose image/SVG<input id="context-icon-file" type="file" accept="image/*,.svg" /></label>
+          </div>
+          <div id="icon-paste-target" class="icon-paste-target" tabindex="0">
+            Paste an image here with ⌘V or Ctrl+V
+          </div>
+        </section>
+        <footer>
+          <button class="secondary-button" value="cancel">Cancel</button>
+          <button id="icon-save" class="primary-button" value="default">Save</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <script type="module" src="bookmarks.js"></script>
+  </body>
+</html>
+
