@@ -144,6 +144,41 @@ test("applies page rules using raw and virtual bookmark paths", async () => {
   assert.match(decodeURIComponent(state.iconUrl), /#123456/);
 });
 
+test("applies page rules using manual virtual folder paths", async () => {
+  const browser = {
+    bookmarks: {
+      search: async () => [{ id: "4", title: "Example", url: "https://example.com" }],
+      getTree: async () => [tree],
+    },
+    storage: { local: { get: async () => ({
+      manualFolders: [{
+        id: "manual:reading",
+        title: "Reading",
+        parentId: "1",
+        bookmarkIds: ["4"],
+      }],
+      pageRules: [{
+        id: "indicator",
+        name: "Reading",
+        enabled: true,
+        type: "bookmarkIndicator",
+        config: {
+          matchType: "contains",
+          urlPattern: "",
+          pathSource: "virtual",
+          pathMatchType: "contains",
+          pathPattern: "/Reading",
+          iconType: "badge",
+          iconColor: "#654321",
+        },
+      }],
+    }) } },
+  };
+
+  const state = await getBookmarkStatus({ url: "https://example.com" }, browser);
+  assert.match(decodeURIComponent(state.iconUrl), /#654321/);
+});
+
 test("creates a bookmark in the selected writable folder", async () => {
   const calls = [];
   const browser = {

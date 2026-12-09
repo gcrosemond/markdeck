@@ -79,6 +79,15 @@ import {
   RULE_STATE_TYPE,
   validateRegexRule,
 } from "./rules.js";
+import {
+  applyManualFolders,
+  assignBookmarksToManualFolder,
+  commonBookmarkTitlePrefix,
+  createManualFolder,
+  deleteManualFolderTree,
+  normalizeManualFolders,
+  removeBookmarksFromManualFolders,
+} from "./manual-folders.js";
 
 const BOOKMARK_DRAG_TYPE = "application/x-markdeck-bookmarks";
 const BOOKMARKING_RULE_DRAG_TYPE = "application/x-markdeck-bookmarking-rule";
@@ -116,6 +125,8 @@ const layoutModeSelect = document.querySelector("#layout-mode");
 const contextMenu = document.querySelector("#bookmark-menu");
 const contextEditButton = document.querySelector("#context-edit");
 const contextEditRawButton = document.querySelector("#context-edit-raw");
+const contextNewVirtualFolderButton = document.querySelector("#context-new-virtual-folder");
+const contextAddToNewVirtualFolderButton = document.querySelector("#context-add-to-new-virtual-folder");
 const contextDeleteButton = document.querySelector("#context-delete");
 const contextCutButton = document.querySelector("#context-cut");
 const contextCopyButton = document.querySelector("#context-copy");
@@ -164,6 +175,7 @@ let searchState;
 let globalRules = createDefaultRules();
 let bookmarkingRules = [];
 let pageRules = [];
+let manualFolders = [];
 let viewMode = "rules";
 let layoutMode = "list";
 let collapsedFolderIds = new Set();
@@ -280,6 +292,14 @@ function visibleNodes(folder) {
   );
 }
 
+function rulesViewRoot() {
+  return applyManualFolders(buildPresentationTree(root, globalRules), manualFolders);
+}
+
+function currentViewRoot() {
+  return viewMode === "plain" ? root : rulesViewRoot();
+}
+
 function rebuildView({ status } = {}) {
   const currentFolder = viewRoot && findNode(viewRoot, selectedFolderId);
   const fallbackFolderId = currentFolder?.physicalParentId ?? root?.id;
@@ -287,7 +307,7 @@ function rebuildView({ status } = {}) {
   if (!root) {
     return;
   }
-  viewRoot = viewMode === "plain" ? root : buildPresentationTree(root, globalRules);
+  viewRoot = currentViewRoot();
   renderFolderTree();
   selectFolder(selectedFolderId) || selectFolder(fallbackFolderId) || selectFolder(root.id);
   if (view) {
@@ -675,11 +695,21 @@ function contextSelectionNodes() {
 }
 
 function contextPasteTarget(nodes) {
-  if (nodes.length === 1 && canDropInto(nodes[0])) {
+  if (nodes.length === 1 && canPasteInto(nodes[0])) {
     return nodes[0];
   }
   const currentFolder = findNode(viewRoot, selectedFolderId);
-  return canDropInto(currentFolder) ? currentFolder : undefined;
+  return canPasteInto(currentFolder) ? currentFolder : undefined;
+}
+
+function selectionVirtualFolderParent(nodes) {
+  if (viewMode === "plain" || nodes.length < 2 || nodes.some((node) => !node.url)) {
+    return undefined;
+  }
+  const parent = findParent(viewRoot, nodes[0].id);
+  return parent && !parent.unmodifiable && nodes.every(
+    (node) => findParent(viewRoot, node.id)?.id === parent.id,
+  ) ? parent : undefined;
 }
 
 function clearDragState() {
@@ -689,7 +719,39 @@ function clearDragState() {
 }
 
 function canDropInto(folder) {
+  return isFolder(folder) && !folder.unmodifiable && (
+    folder.manual ||
+    (!folder.virtual && folder.id !== root.id) ||
+    manualFolders.some((candidate) => candidate.parentId === folder.id)
+  );
+}
+
+function canPasteInto(folder) {
   return isFolder(folder) && folder.id !== root.id && !folder.unmodifiable && !folder.virtual;
+}
+
+function manualFolderForBookmark(bookmarkId) {
+  return manualFolders.find((folder) => folder.bookmarkIds.includes(bookmarkId));
+}
+
+function canGroupBookmark(folder, bookmarkId) {
+  const definition = manualFolders.find((candidate) => candidate.id === folder.id);
+  if (!definition) {
+    return false;
+  }
+  const owner = manualFolderForBookmark(bookmarkId);
+  if (owner?.id === definition.id) {
+    return false;
+  }
+  if (
+    owner?.parentId === definition.id ||
+    owner?.id === definition.parentId ||
+    owner?.parentId === definition.parentId
+  ) {
+    return true;
+  }
+  const presentationParent = findParent(buildPresentationTree(root, globalRules), bookmarkId);
+  return presentationParent?.id === definition.parentId;
 }
 
 function isBookmarkDrag(event) {
@@ -712,16 +774,51 @@ async function moveDroppedBookmarks(event, folder) {
 
   const copying = event.metaKey || event.ctrlKey;
   const draggedIds = draggedBookmarkIds(event);
+  if (folder.manual) {
+    const bookmarkIds = draggedIds.filter((id) => canGroupBookmark(folder, id));
+    if (bookmarkIds.length === 0) {
+      setStatus(`No bookmarks can be grouped in ${folderName(folder)}`, 3_000);
+      return;
+    }
+    manualFolders = assignBookmarksToManualFolder(manualFolders, folder.id, bookmarkIds);
+    await chrome.storage.local.set({ manualFolders });
+    await refreshBookmarks(folder.id, { preserveView: true });
+    setStatus(
+      `Grouped ${bookmarkIds.length} ${bookmarkIds.length === 1 ? "bookmark" : "bookmarks"} in ${folderName(folder)}`,
+      4_000,
+    );
+    return;
+  }
+
+  if (folder.virtual) {
+    const bookmarkIds = draggedIds.filter(
+      (id) => manualFolderForBookmark(id)?.parentId === folder.id,
+    );
+    if (bookmarkIds.length === 0) {
+      setStatus(`Bookmarks can only return to their parent folder`, 4_000);
+      return;
+    }
+    manualFolders = removeBookmarksFromManualFolders(manualFolders, bookmarkIds);
+    await chrome.storage.local.set({ manualFolders });
+    await refreshBookmarks(folder.id, { preserveView: true });
+    setStatus(`Removed ${bookmarkIds.length} from manual grouping`, 4_000);
+    return;
+  }
+
   const bookmarkIds = copying
     ? draggedIds
     : draggedIds.filter((id) => findParent(root, id)?.id !== folder.id);
-  if (bookmarkIds.length === 0) {
+  const ungroupedIds = copying
+    ? []
+    : draggedIds.filter((id) => manualFolderForBookmark(id));
+  if (bookmarkIds.length === 0 && ungroupedIds.length === 0) {
     setStatus(`Already in ${folderName(folder)}`, 3_000);
     return;
   }
 
   const verb = copying ? "Copying" : "Moving";
-  setStatus(`${verb} ${bookmarkIds.length} ${bookmarkIds.length === 1 ? "bookmark" : "bookmarks"}…`);
+  const affectedCount = bookmarkIds.length || ungroupedIds.length;
+  setStatus(`${verb} ${affectedCount} ${affectedCount === 1 ? "bookmark" : "bookmarks"}…`);
 
   if (copying) {
     const bookmarks = bookmarkIds.map((id) => findNode(root, id));
@@ -736,6 +833,11 @@ async function moveDroppedBookmarks(event, folder) {
     return;
   }
 
+  if (ungroupedIds.length > 0) {
+    manualFolders = removeBookmarksFromManualFolders(manualFolders, ungroupedIds);
+    await chrome.storage.local.set({ manualFolders });
+  }
+
   const result = await moveBookmarks(bookmarkIds, folder.id, chrome);
   consumeCutBookmarks(result.movedIds);
   await refreshBookmarks(selectedFolderId);
@@ -744,7 +846,7 @@ async function moveDroppedBookmarks(event, folder) {
     setStatus(`Moved ${result.movedIds.length} of ${bookmarkIds.length} bookmarks`, 5_000);
   } else {
     setStatus(
-      `Moved ${result.movedIds.length} ${result.movedIds.length === 1 ? "bookmark" : "bookmarks"} to ${folderName(folder)}`,
+      `Moved ${result.movedIds.length || ungroupedIds.length} ${(result.movedIds.length || ungroupedIds.length) === 1 ? "bookmark" : "bookmarks"} to ${folderName(folder)}`,
       4_000,
     );
   }
@@ -764,7 +866,8 @@ function configureDropTarget(element, folder) {
   element.addEventListener("dragover", (event) => {
     if (isBookmarkDrag(event)) {
       event.preventDefault();
-      event.dataTransfer.dropEffect = event.metaKey || event.ctrlKey ? "copy" : "move";
+      event.dataTransfer.dropEffect =
+        !folder.manual && (event.metaKey || event.ctrlKey) ? "copy" : "move";
     }
   });
   element.addEventListener("dragleave", (event) => {
@@ -788,13 +891,24 @@ function showContextMenu(event, node, item, { selectListItem = true } = {}) {
   }
   contextTarget = { node, item };
   const nodes = contextSelectionNodes();
-  const mutableNodes = nodes.filter((candidate) => !candidate.unmodifiable && !candidate.virtual);
+  const mutableNodes = nodes.filter(
+    (candidate) => !candidate.unmodifiable && (!candidate.virtual || candidate.manual),
+  );
+  const clipboardNodes = nodes.filter(
+    (candidate) => !candidate.unmodifiable && !candidate.virtual,
+  );
   const urls = collectBookmarkUrls(nodes);
   contextEditButton.disabled = nodes.length !== 1 || Boolean(nodes[0]?.unmodifiable);
   const rawNode = nodes.length === 1 ? findNode(root, nativeBookmarkId(nodes[0])) : undefined;
   contextEditRawButton.disabled = !rawNode || Boolean(rawNode.unmodifiable);
+  contextNewVirtualFolderButton.disabled =
+    viewMode === "plain" ||
+    nodes.length !== 1 ||
+    !isFolder(nodes[0]) ||
+    Boolean(nodes[0]?.unmodifiable);
+  contextAddToNewVirtualFolderButton.disabled = !selectionVirtualFolderParent(nodes);
   contextDeleteButton.disabled = mutableNodes.length !== nodes.length || nodes.length === 0;
-  contextCutButton.disabled = mutableNodes.length !== nodes.length || nodes.length === 0;
+  contextCutButton.disabled = clipboardNodes.length !== nodes.length || nodes.length === 0;
   contextCopyButton.disabled = nodes.length === 0 || nodes.some((candidate) => candidate.virtual);
   contextPasteButton.disabled = !bookmarkClipboard || !contextPasteTarget(nodes);
   pickCustomIconButton.disabled = nodes.length !== 1;
@@ -864,7 +978,7 @@ function globalRuleList() {
 function syncRulesAfterEdit({ renderPage = false } = {}) {
   chrome.storage.local.set({ bookmarkRules: globalRules }).catch(console.error);
   if (root) {
-    viewRoot = viewMode === "plain" ? root : buildPresentationTree(root, globalRules);
+    viewRoot = currentViewRoot();
     renderFolderTree();
   }
   if (renderPage) {
@@ -975,12 +1089,12 @@ function showPathPicker(source, onChoose) {
   const groups = source === "raw"
     ? [["Raw paths", rawEntries]]
     : source === "virtual"
-      ? [["Virtual paths", listFolderPaths(buildPresentationTree(root, globalRules))]]
+      ? [["Virtual paths", listFolderPaths(rulesViewRoot())]]
       : [
           ["Raw paths", rawEntries],
           [
             "Virtual paths",
-            listFolderPaths(buildPresentationTree(root, globalRules)).filter(
+            listFolderPaths(rulesViewRoot()).filter(
               (entry) => !rawEntries.some((raw) => raw.path === entry.path),
             ),
           ],
@@ -2121,7 +2235,7 @@ function showRulesPage({ folderId, persist = true } = {}) {
   pageRulesNavigation.classList.remove("selected");
   pageRulesNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = Boolean(folderId);
-  const folder = folderId ? findNode(root, folderId) : undefined;
+  const folder = folderId ? findNode(viewRoot, folderId) : undefined;
   rulesPageEyebrow.textContent = folderId ? "Folder rules" : "Global";
   rulesPageTitle.textContent = folderId ? folderName(folder) : "Organization Rules";
   rulesPageIntro.textContent = folderId
@@ -2343,7 +2457,7 @@ function createItem(node) {
   if (node.virtual) {
     const badge = document.createElement("span");
     badge.className = "virtual-badge";
-    badge.textContent = "VIRTUAL";
+    badge.textContent = node.manual ? "MANUAL" : "VIRTUAL";
     details.append(badge);
   }
 
@@ -2416,7 +2530,12 @@ async function renameNode(node, name) {
     throw new Error("This bookmark cannot be renamed");
   }
   let renamedId = node.id;
-  if (node.virtual) {
+  if (node.manual) {
+    manualFolders = manualFolders.map((folder) =>
+      folder.id === node.id ? { ...folder, title: name } : folder,
+    );
+    await chrome.storage.local.set({ manualFolders });
+  } else if (node.virtual) {
     const newVirtualId = `virtual:${node.physicalParentId}:${[
       ...node.path.slice(0, -1),
       name,
@@ -2629,7 +2748,7 @@ function renderFolderTree() {
     if (node.virtual) {
       const badge = document.createElement("span");
       badge.className = "virtual-badge";
-      badge.textContent = "V";
+      badge.textContent = node.manual ? "M" : "V";
       button.append(badge);
     }
     button.addEventListener("click", () => {
@@ -2670,7 +2789,7 @@ async function refreshBookmarks(folderId, { preserveView = false } = {}) {
   }
 
   root = tree[0];
-  viewRoot = viewMode === "plain" ? root : buildPresentationTree(root, globalRules);
+  viewRoot = currentViewRoot();
   renderFolderTree();
   selectFolder(folderId) || selectFolder(viewRoot.id);
   if (view) {
@@ -2686,6 +2805,7 @@ async function loadBookmarks() {
       bookmarkRules,
       bookmarkingRules: savedBookmarkingRules,
       pageRules: savedPageRules,
+      manualFolders: savedManualFolders,
       bookmarkViewMode,
       bookmarkLayoutMode,
       markdeckPage,
@@ -2699,6 +2819,7 @@ async function loadBookmarks() {
       "bookmarkRules",
       "bookmarkingRules",
       "pageRules",
+      "manualFolders",
       "bookmarkViewMode",
       "bookmarkLayoutMode",
       "markdeckPage",
@@ -2711,6 +2832,7 @@ async function loadBookmarks() {
     globalRules = ensureDefaultRules(bookmarkRules);
     bookmarkingRules = normalizeBookmarkingRules(savedBookmarkingRules);
     pageRules = normalizePageRules(savedPageRules);
+    manualFolders = normalizeManualFolders(savedManualFolders);
     viewMode = bookmarkViewMode === "plain" ? "plain" : "rules";
     layoutMode = bookmarkLayoutMode === "gallery"
       ? "gallery"
@@ -2736,8 +2858,11 @@ async function loadBookmarks() {
     if (JSON.stringify(savedPageRules) !== JSON.stringify(pageRules)) {
       chrome.storage.local.set({ pageRules }).catch(console.error);
     }
+    if (JSON.stringify(savedManualFolders ?? []) !== JSON.stringify(manualFolders)) {
+      chrome.storage.local.set({ manualFolders }).catch(console.error);
+    }
     await refreshBookmarks(savedFolderId);
-    if (markdeckPage === "folderRules" && findNode(root, markdeckRulesFolderId)) {
+    if (markdeckPage === "folderRules" && findNode(viewRoot, markdeckRulesFolderId)) {
       showRulesPage({ folderId: markdeckRulesFolderId, persist: false });
     } else if (markdeckPage === "rules") {
       showRulesPage({ persist: false });
@@ -2803,10 +2928,61 @@ contextEditRawButton.addEventListener("click", () => {
   }
 });
 
+contextNewVirtualFolderButton.addEventListener("click", () => {
+  const [parent] = contextSelectionNodes();
+  hideContextMenu();
+  if (viewMode === "plain" || !isFolder(parent) || parent.unmodifiable) {
+    return;
+  }
+  const name = window.prompt("Virtual folder name", "New folder")?.trim();
+  if (!name) {
+    return;
+  }
+  const folder = createManualFolder(parent.id, name);
+  manualFolders.push(folder);
+  chrome.storage.local.set({ manualFolders }).then(
+    () => refreshBookmarks(folder.id),
+    (error) => {
+      console.error(error);
+      manualFolders = manualFolders.filter((candidate) => candidate.id !== folder.id);
+      setStatus("Could not create the virtual folder", 5_000);
+    },
+  );
+});
+
+contextAddToNewVirtualFolderButton.addEventListener("click", () => {
+  const nodes = contextSelectionNodes();
+  const parent = selectionVirtualFolderParent(nodes);
+  hideContextMenu();
+  if (!parent) {
+    return;
+  }
+  const suggestion = commonBookmarkTitlePrefix(nodes.map((node) => node.title));
+  const name = window.prompt("Virtual folder name", suggestion || "New folder")?.trim();
+  if (!name) {
+    return;
+  }
+  const previousFolders = manualFolders;
+  const folder = createManualFolder(parent.id, name);
+  manualFolders = assignBookmarksToManualFolder(
+    [...manualFolders, folder],
+    folder.id,
+    nodes.map((node) => node.sourceId ?? node.id),
+  );
+  chrome.storage.local.set({ manualFolders }).then(
+    () => refreshBookmarks(folder.id),
+    (error) => {
+      console.error(error);
+      manualFolders = previousFolders;
+      setStatus("Could not create the virtual folder", 5_000);
+    },
+  );
+});
+
 async function deleteSelectedNodes(selectedNodes) {
-  const nodes = selectedNodes
-    .map((node) => findNode(root, node.id) ?? node)
-    .filter((node) => !node.unmodifiable && !node.virtual);
+  const nodes = selectedNodes.map((node) =>
+    node.manual ? node : (findNode(root, node.id) ?? node),
+  ).filter((node) => !node.unmodifiable && (!node.virtual || node.manual));
   if (nodes.length === 0) {
     setStatus("Select an editable bookmark or folder first", 4_000);
     return;
@@ -2821,25 +2997,52 @@ async function deleteSelectedNodes(selectedNodes) {
     return;
   }
   setStatus(`Deleting ${nodes.length} ${nodes.length === 1 ? "item" : "items"}…`);
-  const result = await deleteBookmarkNodes(nodes, chrome);
-  const removedIds = new Set(result.removedIds);
-  const removeIcons = (node) => {
-    delete customIcons[node.id];
+  const manualNodes = nodes.filter((node) => node.manual);
+  const nativeNodes = nodes.filter((node) => !node.manual);
+  const result = await deleteBookmarkNodes(nativeNodes, chrome);
+  const removedNativeRoots = new Set(result.removedIds);
+  const removedIds = new Set();
+  const collectIds = (node) => {
+    removedIds.add(node.id);
     for (const child of node.children ?? []) {
-      removeIcons(child);
+      collectIds(child);
     }
   };
-  for (const node of nodes) {
-    if (removedIds.has(node.id)) {
-      removeIcons(node);
+  for (const node of nativeNodes) {
+    if (removedNativeRoots.has(node.id)) {
+      collectIds(node);
     }
   }
-  await chrome.storage.local.set({ customIcons });
+  for (const node of manualNodes) {
+    const deleted = deleteManualFolderTree(manualFolders, node.id);
+    manualFolders = deleted.folders;
+    deleted.removedIds.forEach((id) => removedIds.add(id));
+  }
+  for (const folder of [...manualFolders]) {
+    if (removedIds.has(folder.parentId)) {
+      const deleted = deleteManualFolderTree(manualFolders, folder.id);
+      manualFolders = deleted.folders;
+      deleted.removedIds.forEach((id) => removedIds.add(id));
+    }
+  }
+  manualFolders = removeBookmarksFromManualFolders(manualFolders, removedIds);
+  globalRules = globalRules.filter(
+    (rule) => rule.scope.type !== "folder" || !removedIds.has(rule.scope.folderId),
+  );
+  for (const id of removedIds) {
+    delete customIcons[id];
+  }
+  await chrome.storage.local.set({
+    bookmarkRules: globalRules,
+    customIcons,
+    manualFolders,
+  });
   await refreshBookmarks(selectedFolderId, { preserveView: true });
+  const removedCount = result.removedIds.length + manualNodes.length;
   setStatus(
     result.failures.length > 0
-      ? `Deleted ${result.removedIds.length} of ${nodes.length} items`
-      : `Deleted ${result.removedIds.length} ${result.removedIds.length === 1 ? "item" : "items"}`,
+      ? `Deleted ${removedCount} of ${nodes.length} items`
+      : `Deleted ${removedCount} ${removedCount === 1 ? "item" : "items"}`,
     4_000,
   );
 }

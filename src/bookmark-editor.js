@@ -5,6 +5,7 @@ import {
 import { findNodePath } from "./bookmarks-model.js";
 import { resolvePageRuleActions, styledFaviconIcon } from "./page-rules.js";
 import { buildPresentationTree } from "./rules.js";
+import { applyManualFolders } from "./manual-folders.js";
 
 function findNode(node, id) {
   if (node?.id === id) {
@@ -51,11 +52,14 @@ export async function getBookmarkStatus(tab, browser = chrome) {
   const [bookmarks, tree, saved] = await Promise.all([
     browser.bookmarks.search({ url }),
     browser.bookmarks.getTree(),
-    browser.storage.local.get(["bookmarkRules", "pageRules"]),
+    browser.storage.local.get(["bookmarkRules", "pageRules", "manualFolders"]),
   ]);
   const exactBookmarks = bookmarks.filter((bookmark) => bookmark.url === url);
   const root = tree[0];
-  const presentationRoot = buildPresentationTree(root, saved.bookmarkRules);
+  const presentationRoot = applyManualFolders(
+    buildPresentationTree(root, saved.bookmarkRules),
+    saved.manualFolders,
+  );
   const pathLabel = (path) => `/${path
     .slice(1, -1)
     .map((node) => node.title || "Untitled folder")
