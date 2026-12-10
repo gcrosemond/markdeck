@@ -122,6 +122,52 @@ test("reports whether the current tab is already bookmarked", async () => {
   assert.equal(unbookmarked.iconUrl, undefined);
 });
 
+test("builds bookmark overlays from an uncached page favicon", async () => {
+  let requested;
+  const browser = {
+    bookmarks: {
+      search: async () => [{ id: "4", title: "Example", url: "https://example.com" }],
+      getTree: async () => [tree],
+    },
+    storage: { local: { get: async () => ({
+      pageRules: [{
+        id: "indicator",
+        name: "Bookmarked",
+        enabled: true,
+        type: "bookmarkIndicator",
+        config: {
+          matchType: "contains",
+          urlPattern: "",
+          pathSource: "all",
+          pathMatchType: "contains",
+          pathPattern: "",
+          iconType: "effect",
+          effect: "grayscale",
+          badgeEnabled: true,
+        },
+      }],
+    }) } },
+  };
+
+  const state = await getBookmarkStatus(
+    { url: "https://example.com" },
+    browser,
+    "https://example.com/favicon.png",
+    async (url, options) => {
+      requested = { url, options };
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { "content-type": "image/png" },
+      });
+    },
+  );
+
+  assert.deepEqual(requested, {
+    url: "https://example.com/favicon.png",
+    options: { credentials: "include", cache: "no-store" },
+  });
+  assert.match(decodeURIComponent(state.iconUrl), /saturate/);
+});
+
 test("applies page rules using raw and virtual bookmark paths", async () => {
   const browser = {
     bookmarks: {
@@ -416,14 +462,17 @@ test("loads the browser favicon as an embeddable data URL", async () => {
   const result = await fetchFaviconDataUrl(
     "https://example.com/page",
     { runtime: { getURL: (path) => `chrome-extension://markdeck${path}` } },
-    async (url) => {
-      requested = url;
+    async (url, options) => {
+      requested = { url, options };
       return new Response(new Uint8Array([1, 2, 3]), {
         headers: { "content-type": "image/png" },
       });
     },
+    42,
   );
-  assert.equal(requested.searchParams.get("pageUrl"), "https://example.com/page");
-  assert.equal(requested.searchParams.get("size"), "32");
+  assert.equal(requested.url.searchParams.get("pageUrl"), "https://example.com/page");
+  assert.equal(requested.url.searchParams.get("size"), "32");
+  assert.equal(requested.url.searchParams.get("refresh"), "42");
+  assert.deepEqual(requested.options, { cache: "no-store" });
   assert.equal(result, "data:image/png;base64,AQID");
 });

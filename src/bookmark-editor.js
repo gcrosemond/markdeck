@@ -89,7 +89,12 @@ function pageUrl(tab) {
   return url;
 }
 
-export async function getBookmarkStatus(tab, browser = chrome) {
+export async function getBookmarkStatus(
+  tab,
+  browser = chrome,
+  pageFaviconUrl,
+  fetcher = fetch,
+) {
   const url = pageUrl(tab);
   const [bookmarks, tree, saved] = await Promise.all([
     browser.bookmarks.search({ url }),
@@ -113,14 +118,26 @@ export async function getBookmarkStatus(tab, browser = chrome) {
   }));
   const actions = resolvePageRuleActions(saved.pageRules, url, contexts);
   if (actions.indicator?.iconType === "effect") {
-    try {
-      actions.iconUrl = styledFaviconIcon(
-        await fetchFaviconDataUrl(url, browser),
-        actions.indicator,
-      );
-    } catch {
-      actions.iconUrl = styledFaviconIcon(undefined, actions.indicator);
+    let originalIcon;
+    if (pageFaviconUrl) {
+      try {
+        originalIcon = await fetchPageImageDataUrl(
+          pageFaviconUrl,
+          fetcher,
+          { credentials: "include", cache: "no-store" },
+        );
+      } catch {
+        // Chrome's favicon service is the fallback for inaccessible page icons.
+      }
     }
+    if (!originalIcon) {
+      try {
+        originalIcon = await fetchFaviconDataUrl(url, browser, fetcher);
+      } catch {
+        // The configured badge still works without a base favicon.
+      }
+    }
+    actions.iconUrl = styledFaviconIcon(originalIcon, actions.indicator);
   }
   return {
     bookmarked: contexts.length > 0,
@@ -128,11 +145,17 @@ export async function getBookmarkStatus(tab, browser = chrome) {
   };
 }
 
-export async function fetchFaviconDataUrl(page, browser = chrome, fetcher = fetch) {
+export async function fetchFaviconDataUrl(
+  page,
+  browser = chrome,
+  fetcher = fetch,
+  refreshKey = Date.now(),
+) {
   const endpoint = new URL(browser.runtime.getURL("/_favicon/"));
   endpoint.searchParams.set("pageUrl", page);
   endpoint.searchParams.set("size", "32");
-  const response = await fetcher(endpoint);
+  endpoint.searchParams.set("refresh", String(refreshKey));
+  const response = await fetcher(endpoint, { cache: "no-store" });
   if (!response.ok) {
     throw new Error("Could not load the page favicon");
   }
@@ -148,7 +171,11 @@ async function blobToDataUrl(blob) {
   return `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
 }
 
-export async function fetchPageImageDataUrl(value, fetcher = fetch) {
+export async function fetchPageImageDataUrl(
+  value,
+  fetcher = fetch,
+  requestOptions = { credentials: "include" },
+) {
   const imageUrl = normalizePageImageUrl(value);
   if (!imageUrl) {
     throw new Error("The page image URL is invalid");
@@ -156,7 +183,7 @@ export async function fetchPageImageDataUrl(value, fetcher = fetch) {
   if (/^data:image\//i.test(imageUrl)) {
     return imageUrl;
   }
-  const response = await fetcher(imageUrl, { credentials: "include" });
+  const response = await fetcher(imageUrl, requestOptions);
   if (!response.ok) {
     throw new Error("Could not download the page image");
   }

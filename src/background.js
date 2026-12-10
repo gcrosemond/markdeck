@@ -65,7 +65,7 @@ if (typeof chrome !== "undefined") {
     const operation = message?.type === "markdeck:get-bookmark-editor"
       ? getBookmarkEditorState(sender.tab)
       : message?.type === "markdeck:get-bookmark-status"
-        ? getBookmarkStatus(sender.tab)
+        ? getBookmarkStatus(sender.tab, chrome, message.faviconUrl)
       : message?.type === "markdeck:fetch-page-image"
         ? fetchPageImageDataUrl(message.url).then((dataUrl) => ({ dataUrl }))
       : message?.type === "markdeck:save-bookmark"

@@ -23,6 +23,7 @@
   let pageRuleTitle;
   let titleBeforePageRule;
   let bookmarkCue;
+  let faviconRefreshTimer;
   let titleEdited = false;
   let openVersion = 0;
 
@@ -53,11 +54,19 @@
       bookmarkCue.rel = "icon";
       bookmarkCue.dataset.markdeckBookmarkCue = "";
     }
-    bookmarkCue.href = pageRuleIconUrl;
+    if (bookmarkCue.getAttribute("href") !== pageRuleIconUrl) {
+      bookmarkCue.href = pageRuleIconUrl;
+    }
     const icons = document.head.querySelectorAll("link[rel~='icon']");
     if (icons[icons.length - 1] !== bookmarkCue) {
       document.head.append(bookmarkCue);
     }
+  }
+
+  function currentPageFaviconUrl() {
+    const icons = [...document.head?.querySelectorAll("link[rel~='icon']") ?? []]
+      .filter((icon) => icon !== bookmarkCue);
+    return icons.at(-1)?.href;
   }
 
   function applyPageRuleState(state) {
@@ -80,7 +89,10 @@
 
   async function refreshPageRules() {
     try {
-      const response = await chrome.runtime.sendMessage({ type: "markdeck:get-bookmark-status" });
+      const response = await chrome.runtime.sendMessage({
+        type: "markdeck:get-bookmark-status",
+        faviconUrl: currentPageFaviconUrl(),
+      });
       if (response?.ok) {
         applyPageRuleState(response);
       }
@@ -526,12 +538,39 @@
     }
   }, true);
 
-  // Title overrides stay event-driven because some sites rewrite <title> in response to mutations.
+  const observeHead = () => {
+    const isPageIcon = (node) =>
+      node instanceof Element &&
+      node !== bookmarkCue &&
+      (node.matches("link[rel~='icon']") || node.querySelector?.("link[rel~='icon']"));
+    new MutationObserver((mutations) => {
+      renderBookmarkCue();
+      const faviconChanged = mutations.some((mutation) => {
+        if (mutation.type === "attributes") {
+          return mutation.target !== bookmarkCue && (
+            mutation.target.matches?.("link[rel~='icon']") ||
+            (mutation.attributeName === "rel" && /(^|\s)icon(\s|$)/.test(mutation.oldValue ?? ""))
+          );
+        }
+        return [...mutation.addedNodes, ...mutation.removedNodes].some(isPageIcon);
+      });
+      if (faviconChanged) {
+        clearTimeout(faviconRefreshTimer);
+        faviconRefreshTimer = setTimeout(refreshPageRules, 0);
+      }
+    }).observe(document.head, {
+      attributeFilter: ["href", "rel"],
+      attributeOldValue: true,
+      attributes: true,
+      childList: true,
+      subtree: true,
+    });
+  };
   if (document.head) {
-    new MutationObserver(renderBookmarkCue).observe(document.head, { childList: true });
+    observeHead();
   } else {
     document.addEventListener("DOMContentLoaded", () => {
-      new MutationObserver(renderBookmarkCue).observe(document.head, { childList: true });
+      observeHead();
       renderBookmarkCue();
     }, { once: true });
   }
