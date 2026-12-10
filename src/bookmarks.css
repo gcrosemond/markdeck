@@ -733,6 +733,24 @@ a {
   max-width: 760px;
 }
 
+.settings-job > p {
+  margin: 0;
+  color: #6a716c;
+  font-size: 13px;
+}
+
+.settings-job progress {
+  width: 100%;
+}
+
+.settings-job-button {
+  justify-self: start;
+}
+
+.settings-job .settings-job-status {
+  min-height: 18px;
+}
+
 .settings-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(180px, 1fr));

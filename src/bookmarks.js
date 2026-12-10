@@ -38,6 +38,14 @@ import {
 import { watchBookmarkChanges } from "./bookmark-watch.js";
 import { createFaviconRefreshQueue } from "./favicon-refresh.js";
 import {
+  cleanupOrphanCustomIcons,
+  customIconIdFromStorageKey,
+  loadCustomIconRecords,
+  moveCustomIconRecords,
+  removeCustomIconRecords,
+  setCustomIconRecord,
+} from "./custom-icon-storage.js";
+import {
   changeBookmarkingRuleType,
   createBookmarkingRule,
   DESTINATION_FOLDER_RULE_TYPE,
@@ -2335,7 +2343,77 @@ function renderSettingsPage() {
   manualColor.addEventListener("input", update);
   renderPreview();
   card.append(header, fields, preview);
-  rulesPageList.replaceChildren(card);
+
+  const cleanupCard = document.createElement("article");
+  cleanupCard.className = "global-rule-card settings-card settings-job";
+  const cleanupHeader = document.createElement("header");
+  const cleanupTitle = document.createElement("strong");
+  cleanupTitle.textContent = "Custom image cleanup";
+  cleanupHeader.append(cleanupTitle);
+  const cleanupIntro = document.createElement("p");
+  cleanupIntro.textContent = "Remove image records whose bookmark, folder, or virtual folder no longer exists.";
+  const runCleanup = document.createElement("button");
+  runCleanup.className = "primary-button settings-job-button";
+  runCleanup.type = "button";
+  runCleanup.textContent = "Remove orphan images";
+  const cleanupProgress = document.createElement("progress");
+  cleanupProgress.max = 1;
+  cleanupProgress.value = 0;
+  const cleanupStatus = document.createElement("p");
+  cleanupStatus.className = "settings-job-status";
+  cleanupStatus.setAttribute("aria-live", "polite");
+  cleanupStatus.textContent = "Ready.";
+  runCleanup.addEventListener("click", async () => {
+    runCleanup.disabled = true;
+    cleanupStatus.textContent = "Scanning image records…";
+    const validIds = new Set();
+    const collectIds = (node) => {
+      if (!node || validIds.has(node.id)) {
+        return;
+      }
+      validIds.add(node.id);
+      for (const child of node.children ?? []) {
+        collectIds(child);
+      }
+    };
+    collectIds(root);
+    collectIds(rulesViewRoot());
+    try {
+      const result = await cleanupOrphanCustomIcons(
+        validIds,
+        chrome,
+        (progress) => {
+          cleanupProgress.max = Math.max(1, progress.total);
+          cleanupProgress.value = progress.processed;
+          cleanupStatus.textContent = progress.total === 0
+            ? "No orphan image records found."
+            : `Removed ${progress.removed} of ${progress.total} orphan images.`;
+        },
+      );
+      for (const id of Object.keys(customIcons)) {
+        if (!validIds.has(id)) {
+          delete customIcons[id];
+        }
+      }
+      cleanupStatus.textContent = result.total === 0
+        ? "No orphan image records found."
+        : `Finished: removed ${result.removed} orphan images.`;
+    } catch (error) {
+      cleanupStatus.textContent = error instanceof Error
+        ? error.message
+        : "Could not clean up custom images.";
+    } finally {
+      runCleanup.disabled = false;
+    }
+  });
+  cleanupCard.append(
+    cleanupHeader,
+    cleanupIntro,
+    runCleanup,
+    cleanupProgress,
+    cleanupStatus,
+  );
+  rulesPageList.replaceChildren(card, cleanupCard);
 }
 
 function renderRulesPage() {
@@ -2708,10 +2786,13 @@ async function renameNode(node, name) {
       name,
     ].map(encodeURIComponent).join("/")}`;
     renamedId = newVirtualId;
+    const iconMoves = [];
     for (const [id, icon] of Object.entries(customIcons)) {
       if (id === node.id || id.startsWith(`${node.id}/`)) {
-        customIcons[`${newVirtualId}${id.slice(node.id.length)}`] = icon;
+        const newId = `${newVirtualId}${id.slice(node.id.length)}`;
+        customIcons[newId] = icon;
         delete customIcons[id];
+        iconMoves.push([id, newId]);
       }
     }
     globalRules = globalRules.map((rule) => {
@@ -2746,7 +2827,10 @@ async function renameNode(node, name) {
           : rule,
       );
     }
-    await chrome.storage.local.set({ bookmarkRules: globalRules, customIcons });
+    await Promise.all([
+      chrome.storage.local.set({ bookmarkRules: globalRules }),
+      moveCustomIconRecords(iconMoves, chrome),
+    ]);
   } else if (node.derivedTitle && node.titleRange) {
     const source = findNode(root, node.id)?.title ?? node.sourceTitle;
     await chrome.bookmarks.update(node.id, {
@@ -3047,8 +3131,6 @@ async function loadBookmarks() {
       markdeckPage,
       markdeckRulesFolderId,
       collapsedFolderIds: savedCollapsedFolderIds,
-      folderIcons: savedFolderIcons,
-      customIcons: savedCustomIcons,
     } = await chrome.storage.local.get([
       "selectedFolderId",
       "bookmarkSort",
@@ -3062,8 +3144,6 @@ async function loadBookmarks() {
       "markdeckPage",
       "markdeckRulesFolderId",
       "collapsedFolderIds",
-      "folderIcons",
-      "customIcons",
     ]);
     sortSettings = normalizeSortSettings(bookmarkSort);
     globalRules = ensureDefaultRules(bookmarkRules);
@@ -3080,10 +3160,7 @@ async function loadBookmarks() {
     collapsedFolderIds = new Set(
       Array.isArray(savedCollapsedFolderIds) ? savedCollapsedFolderIds : [],
     );
-    customIcons = {
-      ...(savedFolderIcons && typeof savedFolderIcons === "object" ? savedFolderIcons : {}),
-      ...(savedCustomIcons && typeof savedCustomIcons === "object" ? savedCustomIcons : {}),
-    };
+    customIcons = await loadCustomIconRecords(chrome);
     syncSortControls();
     syncViewMode();
     syncLayoutMode();
@@ -3275,11 +3352,13 @@ async function deleteSelectedNodes(selectedNodes) {
   for (const id of removedIds) {
     delete customIcons[id];
   }
-  await chrome.storage.local.set({
-    bookmarkRules: globalRules,
-    customIcons,
-    manualFolders,
-  });
+  await Promise.all([
+    chrome.storage.local.set({
+      bookmarkRules: globalRules,
+      manualFolders,
+    }),
+    removeCustomIconRecords([...removedIds], chrome),
+  ]);
   await refreshBookmarks(selectedFolderId, { preserveView: true });
   const removedCount = result.removedIds.length + manualNodes.length;
   setStatus(
@@ -3503,7 +3582,7 @@ iconDialog.addEventListener("keydown", (event) => {
 iconDialog.addEventListener("cancel", () => {
   pendingIconTarget = undefined;
 });
-iconForm.addEventListener("submit", (event) => {
+iconForm.addEventListener("submit", async (event) => {
   if (event.submitter?.value === "cancel") {
     pendingIconTarget = undefined;
     return;
@@ -3515,17 +3594,23 @@ iconForm.addEventListener("submit", (event) => {
     return;
   }
   const value = iconDraft();
-  if (value) {
-    customIcons[target.node.id] = value;
-  } else {
-    delete customIcons[target.node.id];
+  try {
+    if (value) {
+      await setCustomIconRecord(target.node.id, value, chrome);
+      customIcons[target.node.id] = value;
+    } else {
+      await removeCustomIconRecords([target.node.id], chrome);
+      delete customIcons[target.node.id];
+    }
+    setStatus("Custom icon saved", 3_000);
+  } catch (error) {
+    console.error(error);
+    setStatus("Could not save the custom icon", 5_000);
   }
   pendingIconTarget = undefined;
-  chrome.storage.local.set({ customIcons }).catch(console.error);
   iconDialog.close();
   renderFolderTree();
   selectFolder(selectedFolderId);
-  setStatus("Custom icon saved", 3_000);
 });
 
 document.addEventListener(
@@ -3786,12 +3871,29 @@ loadBookmarks().then(() => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== "local" || !changes.customIcons) {
+  if (areaName !== "local") {
     return;
   }
-  const value = changes.customIcons.newValue;
-  customIcons = value && typeof value === "object" ? value : {};
-  if (root) {
+  let changed = false;
+  for (const [key, change] of Object.entries(changes)) {
+    const id = customIconIdFromStorageKey(key);
+    if (id !== undefined) {
+      if (change.newValue === undefined) {
+        delete customIcons[id];
+      } else {
+        customIcons[id] = change.newValue;
+      }
+      changed = true;
+    }
+  }
+  if (changes.customIcons || changes.folderIcons) {
+    loadCustomIconRecords(chrome).then((value) => {
+      customIcons = value;
+      if (root) {
+        refreshBookmarks(selectedFolderId, { preserveView: true }).catch(console.error);
+      }
+    }).catch(console.error);
+  } else if (changed && root) {
     refreshBookmarks(selectedFolderId, { preserveView: true }).catch(console.error);
   }
 });

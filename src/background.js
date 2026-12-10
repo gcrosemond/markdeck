@@ -1,9 +1,15 @@
 import {
   getBookmarkEditorState,
   getBookmarkStatus,
+  fetchPageImageDataUrl,
+  invalidateBookmarkFolderCache,
   removeBookmarkFromEditor,
   saveBookmarkFromEditor,
 } from "./bookmark-editor.js";
+import {
+  collectBookmarkNodeIds,
+  removeCustomIconRecords,
+} from "./custom-icon-storage.js";
 
 const TAB_ID_KEY = "markdeckTabId";
 
@@ -28,12 +34,40 @@ export async function openMarkdeck(browser = chrome) {
 }
 
 if (typeof chrome !== "undefined") {
+  const invalidateFolders = () => invalidateBookmarkFolderCache().catch(console.error);
+  const invalidateIfFolder = (id) => {
+    chrome.bookmarks.get(id).then(
+      ([node]) => {
+        if (node && !node.url) {
+          invalidateFolders();
+        }
+      },
+      () => {},
+    );
+  };
+  chrome.bookmarks.onCreated.addListener((_, node) => {
+    if (!node.url) {
+      invalidateFolders();
+    }
+  });
+  chrome.bookmarks.onRemoved.addListener((_, info) => {
+    const removedIds = collectBookmarkNodeIds(info.node);
+    removeCustomIconRecords(removedIds).catch(console.error);
+    if (!info.node?.url) {
+      invalidateFolders();
+    }
+  });
+  chrome.bookmarks.onChanged.addListener(invalidateIfFolder);
+  chrome.bookmarks.onMoved.addListener(invalidateIfFolder);
+  chrome.bookmarks.onImportEnded.addListener(invalidateFolders);
   chrome.action.onClicked.addListener(() => openMarkdeck().catch(console.error));
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const operation = message?.type === "markdeck:get-bookmark-editor"
       ? getBookmarkEditorState(sender.tab)
       : message?.type === "markdeck:get-bookmark-status"
         ? getBookmarkStatus(sender.tab)
+      : message?.type === "markdeck:fetch-page-image"
+        ? fetchPageImageDataUrl(message.url).then((dataUrl) => ({ dataUrl }))
       : message?.type === "markdeck:save-bookmark"
         ? saveBookmarkFromEditor(message, sender.tab)
         : message?.type === "markdeck:remove-bookmark"

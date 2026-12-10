@@ -16,12 +16,15 @@
   let imageMatchText;
   let bookmarkId;
   let customImageUrl;
+  let customImagePromise;
   let overwriteImage = false;
   let opening = false;
   let pageRuleIconUrl;
   let pageRuleTitle;
   let titleBeforePageRule;
   let bookmarkCue;
+  let titleEdited = false;
+  let openVersion = 0;
 
   function renderEditorWidth() {
     const maximum = Math.max(240, window.innerWidth - 24);
@@ -182,6 +185,7 @@
   }
 
   function closeEditor() {
+    openVersion += 1;
     if (host) {
       host.hidden = true;
     }
@@ -252,6 +256,9 @@
     editorForm = shadow.querySelector("form");
     const form = editorForm;
     titleInput = shadow.querySelector("input");
+    titleInput.addEventListener("input", () => {
+      titleEdited = true;
+    });
     folderSelect = shadow.querySelector("select");
     urlLabel = shadow.querySelector(".url");
     status = shadow.querySelector(".status");
@@ -314,6 +321,7 @@
       removeButton.disabled = true;
       saveButton.disabled = true;
       status.textContent = "";
+      const version = openVersion;
       try {
         const response = await chrome.runtime.sendMessage({
           type: "markdeck:remove-bookmark",
@@ -322,9 +330,15 @@
         if (!response?.ok) {
           throw new Error(response?.error || "Could not remove bookmark");
         }
-        await refreshPageRules();
+        if (version !== openVersion) {
+          return;
+        }
         closeEditor();
+        refreshPageRules();
       } catch (error) {
+        if (version !== openVersion) {
+          return;
+        }
         status.textContent = error instanceof Error ? error.message : "Could not remove bookmark";
         removeButton.disabled = false;
         saveButton.disabled = false;
@@ -334,11 +348,18 @@
       event.preventDefault();
       saveButton.disabled = true;
       status.textContent = "";
+      const version = openVersion;
       try {
+        const imageUrl = customImagePromise
+          ? await customImagePromise
+          : customImageUrl;
+        if (version !== openVersion) {
+          return;
+        }
         const response = await chrome.runtime.sendMessage({
           type: "markdeck:save-bookmark",
           bookmarkId,
-          customImageUrl,
+          customImageUrl: imageUrl,
           folderId: folderSelect.value,
           overwriteImage,
           title: titleInput.value,
@@ -346,12 +367,21 @@
         if (!response?.ok) {
           throw new Error(response?.error || "Could not update bookmark");
         }
-        await refreshPageRules();
+        if (version !== openVersion) {
+          return;
+        }
+        bookmarkId = response.bookmarkId;
         closeEditor();
+        refreshPageRules();
       } catch (error) {
+        if (version !== openVersion) {
+          return;
+        }
         status.textContent = error instanceof Error ? error.message : "Could not update bookmark";
       } finally {
-        saveButton.disabled = false;
+        if (version === openVersion) {
+          saveButton.disabled = false;
+        }
       }
     });
     shadow.addEventListener("keydown", (event) => {
@@ -369,6 +399,7 @@
       return;
     }
     opening = true;
+    const version = ++openVersion;
     buildEditor();
     try {
       const saved = await chrome.storage.local.get(EDITOR_WIDTH_KEY);
@@ -383,7 +414,9 @@
     host.hidden = false;
     bookmarkId = undefined;
     customImageUrl = undefined;
+    customImagePromise = undefined;
     overwriteImage = false;
+    titleEdited = false;
     titleInput.value = document.title;
     folderSelect.replaceChildren();
     imageMatch.hidden = true;
@@ -401,10 +434,15 @@
       if (!response?.ok) {
         throw new Error(response?.error || "Could not load bookmark folders");
       }
+      if (version !== openVersion || host.hidden) {
+        return;
+      }
       bookmarkId = response.bookmarkId;
       removeButton.hidden = !bookmarkId;
       removeButton.disabled = false;
-      titleInput.value = response.title;
+      if (!titleEdited) {
+        titleInput.value = response.title;
+      }
       urlLabel.textContent = response.url;
       for (const folder of response.folders) {
         const option = document.createElement("option");
@@ -415,13 +453,38 @@
       }
       const image = findPageImage(response.bookmarkingRules);
       if (image.url) {
-        customImageUrl = image.url;
         overwriteImage = image.rule.config.overwrite;
         imagePreview.src = image.url;
-        imageMatchText.textContent = response.hasCustomImage && !overwriteImage
-          ? `Matched by “${image.rule.name}”. The existing custom image will be kept.`
-          : `Matched by “${image.rule.name}” and will be used as the custom image.`;
+        imageMatchText.textContent = `Matched by “${image.rule.name}”. Creating a local copy…`;
         imageMatch.hidden = false;
+        customImagePromise = chrome.runtime.sendMessage({
+          type: "markdeck:fetch-page-image",
+          url: image.url,
+        }).then((result) => {
+          if (!result?.ok || !result.dataUrl) {
+            throw new Error(result?.error || "Could not save the page image locally");
+          }
+          return result.dataUrl;
+        });
+        customImagePromise.then(
+          (dataUrl) => {
+            if (version !== openVersion || host.hidden) {
+              return;
+            }
+            customImageUrl = dataUrl;
+            imagePreview.src = dataUrl;
+            imageMatchText.textContent = overwriteImage
+              ? `Matched by “${image.rule.name}” and will be saved locally.`
+              : `Matched by “${image.rule.name}”. The local copy will be used if no custom image exists.`;
+          },
+          (error) => {
+            if (version === openVersion && !host.hidden) {
+              status.textContent = error instanceof Error
+                ? error.message
+                : "Could not save the page image locally";
+            }
+          },
+        );
       }
       const destinationMessage = response.destinationRuleName
         ? `Destination selected by “${response.destinationRuleName}”.`
@@ -429,9 +492,10 @@
       status.textContent = image.error || destinationMessage || (bookmarkId ? "This page is already bookmarked." : "");
       saveButton.textContent = bookmarkId ? "Update" : "Bookmark";
       saveButton.disabled = false;
-      titleInput.focus();
-      titleInput.select();
     } catch (error) {
+      if (version !== openVersion || host.hidden) {
+        return;
+      }
       status.textContent = error instanceof Error ? error.message : "Could not load bookmark folders";
     }
   }

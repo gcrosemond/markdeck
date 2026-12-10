@@ -6,17 +6,20 @@ import { findNodePath } from "./bookmarks-model.js";
 import { resolvePageRuleActions, styledFaviconIcon } from "./page-rules.js";
 import { buildPresentationTree } from "./rules.js";
 import { applyManualFolders } from "./manual-folders.js";
+import {
+  customIconStorageKey,
+  getCustomIconRecord,
+  removeCustomIconRecords,
+} from "./custom-icon-storage.js";
 
-function findNode(node, id) {
-  if (node?.id === id) {
-    return node;
-  }
-  for (const child of node?.children ?? []) {
-    const found = findNode(child, id);
-    if (found) {
-      return found;
-    }
-  }
+const BOOKMARK_FOLDER_CACHE_KEY = "bookmarkEditorFolders";
+const MAX_CUSTOM_IMAGE_DATA_URL_LENGTH = 2 * 1024 * 1024;
+const folderCache = new WeakMap();
+
+function normalizedCachedFolders(value) {
+  return Array.isArray(value) && value.every(
+    (folder) => typeof folder?.id === "string" && typeof folder.label === "string",
+  ) ? value : undefined;
 }
 
 export function listBookmarkFolders(root) {
@@ -37,6 +40,45 @@ export function listBookmarkFolders(root) {
 
   visit(root);
   return folders;
+}
+
+export async function getBookmarkFolders(browser = chrome) {
+  const cached = folderCache.get(browser);
+  if (cached) {
+    return cached;
+  }
+  const loading = (async () => {
+    const session = browser.storage?.session;
+    if (session?.get) {
+      try {
+        const saved = await session.get(BOOKMARK_FOLDER_CACHE_KEY);
+        const folders = normalizedCachedFolders(saved[BOOKMARK_FOLDER_CACHE_KEY]);
+        if (folders) {
+          return folders;
+        }
+      } catch {
+        // The in-memory cache still avoids repeated tree walks in this worker.
+      }
+    }
+    const [tree] = await browser.bookmarks.getTree();
+    const folders = listBookmarkFolders(tree);
+    if (session?.set) {
+      session.set({ [BOOKMARK_FOLDER_CACHE_KEY]: folders }).catch(() => {});
+    }
+    return folders;
+  })();
+  folderCache.set(browser, loading);
+  try {
+    return await loading;
+  } catch (error) {
+    folderCache.delete(browser);
+    throw error;
+  }
+}
+
+export async function invalidateBookmarkFolderCache(browser = chrome) {
+  folderCache.delete(browser);
+  await browser.storage?.session?.remove?.(BOOKMARK_FOLDER_CACHE_KEY);
 }
 
 function pageUrl(tab) {
@@ -94,7 +136,10 @@ export async function fetchFaviconDataUrl(page, browser = chrome, fetcher = fetc
   if (!response.ok) {
     throw new Error("Could not load the page favicon");
   }
-  const blob = await response.blob();
+  return blobToDataUrl(await response.blob());
+}
+
+async function blobToDataUrl(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
   for (const byte of bytes) {
@@ -103,23 +148,47 @@ export async function fetchFaviconDataUrl(page, browser = chrome, fetcher = fetc
   return `data:${blob.type || "image/png"};base64,${btoa(binary)}`;
 }
 
+export async function fetchPageImageDataUrl(value, fetcher = fetch) {
+  const imageUrl = normalizePageImageUrl(value);
+  if (!imageUrl) {
+    throw new Error("The page image URL is invalid");
+  }
+  if (/^data:image\//i.test(imageUrl)) {
+    return imageUrl;
+  }
+  const response = await fetcher(imageUrl, { credentials: "include" });
+  if (!response.ok) {
+    throw new Error("Could not download the page image");
+  }
+  const blob = await response.blob();
+  if (!/^image\//i.test(blob.type)) {
+    throw new Error("The page image URL did not return an image");
+  }
+  const dataUrl = await blobToDataUrl(blob);
+  if (dataUrl.length > MAX_CUSTOM_IMAGE_DATA_URL_LENGTH) {
+    throw new Error("The page image is too large to save locally");
+  }
+  return dataUrl;
+}
+
 export async function getBookmarkEditorState(tab, browser = chrome) {
   const url = pageUrl(tab);
-  const [tree] = await browser.bookmarks.getTree();
-  const folders = listBookmarkFolders(tree);
+  const [folders, bookmarks, saved] = await Promise.all([
+    getBookmarkFolders(browser),
+    browser.bookmarks.search({ url }),
+    browser.storage.local.get([
+      "bookmarkEditorFolderId",
+      "selectedFolderId",
+      "bookmarkingRules",
+    ]),
+  ]);
   if (folders.length === 0) {
     throw new Error("No writable bookmark folder is available");
   }
 
-  const existing = (await browser.bookmarks.search({ url })).find(
+  const existing = bookmarks.find(
     (bookmark) => bookmark.url === url && !bookmark.unmodifiable,
   );
-  const saved = await browser.storage.local.get([
-    "bookmarkEditorFolderId",
-    "selectedFolderId",
-    "bookmarkingRules",
-    "customIcons",
-  ]);
   const validFolderIds = new Set(folders.map((folder) => folder.id));
   const bookmarkingRules = normalizeBookmarkingRules(saved.bookmarkingRules);
   const destination = findBookmarkDestination(bookmarkingRules, url, validFolderIds);
@@ -137,18 +206,17 @@ export async function getBookmarkEditorState(tab, browser = chrome) {
     destinationRuleName: destination?.ruleName,
     folderId,
     folders,
-    hasCustomImage: Boolean(existing && saved.customIcons?.[existing.id]),
     title: existing?.title ?? tab.title ?? url,
     url,
   };
 }
 
 export function normalizePageImageUrl(value) {
-  if (typeof value !== "string" || value.length > 2 * 1024 * 1024) {
+  if (typeof value !== "string") {
     return undefined;
   }
   if (/^data:image\//i.test(value)) {
-    return value;
+    return value.length <= MAX_CUSTOM_IMAGE_DATA_URL_LENGTH ? value : undefined;
   }
   try {
     const url = new URL(value);
@@ -169,38 +237,50 @@ export async function removeBookmarkFromEditor(message, tab, browser = chrome) {
   }
 
   await browser.bookmarks.remove(bookmark.id);
-  const { customIcons: savedCustomIcons } = await browser.storage.local.get("customIcons");
-  if (savedCustomIcons && Object.prototype.hasOwnProperty.call(savedCustomIcons, bookmark.id)) {
-    const customIcons = { ...savedCustomIcons };
-    delete customIcons[bookmark.id];
-    await browser.storage.local.set({ customIcons });
-  }
+  await removeCustomIconRecords([bookmark.id], browser);
   return { bookmarkId: bookmark.id };
 }
 
-export async function saveBookmarkFromEditor(message, tab, browser = chrome) {
+export async function saveBookmarkFromEditor(message, tab, browser = chrome, fetcher = fetch) {
   const url = pageUrl(tab);
-  const [tree] = await browser.bookmarks.getTree();
-  const folder = findNode(tree, message?.folderId);
-  if (!folder || folder.url || folder.unmodifiable) {
+  const folders = await getBookmarkFolders(browser);
+  const folder = folders.find((candidate) => candidate.id === message?.folderId);
+  if (!folder) {
     throw new Error("Choose a writable bookmark folder");
   }
 
   const requestedTitle = typeof message?.title === "string" ? message.title.trim() : "";
   const title = requestedTitle || tab.title || url;
-  let bookmark;
-  if (typeof message?.bookmarkId === "string") {
-    [bookmark] = await browser.bookmarks.get(message.bookmarkId);
-    if (!bookmark || bookmark.url !== url || bookmark.unmodifiable) {
-      throw new Error("The bookmark can no longer be edited");
-    }
-  } else {
-    bookmark = (await browser.bookmarks.search({ url })).find(
+  const requestedImageUrl = normalizePageImageUrl(message?.customImageUrl);
+  const [bookmarks, requestedBookmarkIcon] = await Promise.all([
+    typeof message?.bookmarkId === "string"
+      ? browser.bookmarks.get(message.bookmarkId)
+      : browser.bookmarks.search({ url }),
+    requestedImageUrl && typeof message?.bookmarkId === "string"
+      ? getCustomIconRecord(message?.bookmarkId, browser)
+      : undefined,
+  ]);
+  let bookmark = typeof message?.bookmarkId === "string"
+    ? bookmarks[0]
+    : bookmarks.find(
       (candidate) => candidate.url === url && !candidate.unmodifiable,
     );
+  if (typeof message?.bookmarkId === "string" &&
+      (!bookmark || bookmark.url !== url || bookmark.unmodifiable)) {
+    throw new Error("The bookmark can no longer be edited");
   }
 
   const wasExisting = Boolean(bookmark);
+  const existingCustomIcon = requestedImageUrl && wasExisting && requestedBookmarkIcon === undefined
+    ? await getCustomIconRecord(bookmark.id, browser)
+    : requestedBookmarkIcon;
+  const shouldSaveImage = Boolean(requestedImageUrl) && (
+    !wasExisting || message.overwriteImage === true || !existingCustomIcon
+  );
+  const customImageUrl = shouldSaveImage
+    ? await fetchPageImageDataUrl(requestedImageUrl, fetcher)
+    : undefined;
+
   if (bookmark) {
     bookmark = await browser.bookmarks.update(bookmark.id, { title });
     if (bookmark.parentId !== folder.id) {
@@ -211,16 +291,13 @@ export async function saveBookmarkFromEditor(message, tab, browser = chrome) {
   }
 
   const storageUpdate = { bookmarkEditorFolderId: folder.id };
-  const customImageUrl = normalizePageImageUrl(message?.customImageUrl);
   if (customImageUrl) {
-    const { customIcons: savedCustomIcons } = await browser.storage.local.get("customIcons");
-    const customIcons = savedCustomIcons && typeof savedCustomIcons === "object"
-      ? { ...savedCustomIcons }
-      : {};
-    if (!wasExisting || message.overwriteImage === true || !customIcons[bookmark.id]) {
-      customIcons[bookmark.id] = { src: customImageUrl, x: 50, y: 50, zoom: 1 };
-      storageUpdate.customIcons = customIcons;
-    }
+    storageUpdate[customIconStorageKey(bookmark.id)] = {
+      src: customImageUrl,
+      x: 50,
+      y: 50,
+      zoom: 1,
+    };
   }
   await browser.storage.local.set(storageUpdate);
   return { bookmarkId: bookmark.id };

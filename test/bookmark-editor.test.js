@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   getBookmarkEditorState,
+  fetchPageImageDataUrl,
+  invalidateBookmarkFolderCache,
   getBookmarkStatus,
   fetchFaviconDataUrl,
   listBookmarkFolders,
@@ -32,6 +34,28 @@ test("lists writable bookmark folders with readable paths", () => {
     { id: "3", label: "Bookmarks bar / Work" },
     { id: "2", label: "Other bookmarks" },
   ]);
+});
+
+test("caches bookmark folders until the folder tree changes", async () => {
+  let treeCalls = 0;
+  const browser = {
+    bookmarks: {
+      getTree: async () => {
+        treeCalls += 1;
+        return [tree];
+      },
+      search: async () => [],
+    },
+    storage: { local: { get: async () => ({}) } },
+  };
+
+  await getBookmarkEditorState({ title: "One", url: "https://one.example" }, browser);
+  await getBookmarkEditorState({ title: "Two", url: "https://two.example" }, browser);
+  assert.equal(treeCalls, 1);
+
+  await invalidateBookmarkFolderCache(browser);
+  await getBookmarkEditorState({ title: "Three", url: "https://three.example" }, browser);
+  assert.equal(treeCalls, 2);
 });
 
 test("loads an existing bookmark and uses its folder", async () => {
@@ -259,6 +283,7 @@ test("removes an existing bookmark and its custom image", async () => {
           },
         }),
         set: async (value) => calls.push(["store", value]),
+        remove: async (keys) => calls.push(["remove-icons", keys]),
       },
     },
   };
@@ -274,6 +299,7 @@ test("removes an existing bookmark and its custom image", async () => {
   assert.deepEqual(calls, [
     ["remove", "4"],
     ["store", { customIcons: { other: { src: "https://example.org/image.jpg" } } }],
+    ["remove-icons", ["customIcon:4"]],
   ]);
 });
 
@@ -347,13 +373,14 @@ test("overwrites an existing custom image when the matching rule allows it", asy
     },
     { url: "https://example.com" },
     browser,
+    async () => new Response(new Uint8Array([1, 2, 3]), {
+      headers: { "content-type": "image/jpeg" },
+    }),
   );
 
   assert.deepEqual(calls, [{
     bookmarkEditorFolderId: "1",
-    customIcons: {
-      "4": { src: "https://new.example/image.jpg", x: 50, y: 50, zoom: 1 },
-    },
+    "customIcon:4": { src: "data:image/jpeg;base64,AQID", x: 50, y: 50, zoom: 1 },
   }]);
 });
 
@@ -364,6 +391,24 @@ test("accepts web and image data URLs for custom images", () => {
   );
   assert.equal(normalizePageImageUrl("data:image/png;base64,abc"), "data:image/png;base64,abc");
   assert.equal(normalizePageImageUrl("javascript:alert(1)"), undefined);
+});
+
+test("downloads page images as local data URLs", async () => {
+  let requested;
+  const result = await fetchPageImageDataUrl(
+    "https://example.com/image.jpg",
+    async (url, options) => {
+      requested = { url, options };
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { "content-type": "image/jpeg" },
+      });
+    },
+  );
+  assert.deepEqual(requested, {
+    url: "https://example.com/image.jpg",
+    options: { credentials: "include" },
+  });
+  assert.equal(result, "data:image/jpeg;base64,AQID");
 });
 
 test("loads the browser favicon as an embeddable data URL", async () => {
