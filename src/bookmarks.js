@@ -36,9 +36,15 @@ import {
   openBookmarkUrls,
 } from "./bookmark-context-actions.js";
 import { watchBookmarkChanges } from "./bookmark-watch.js";
-import { createFaviconRefreshQueue } from "./favicon-refresh.js";
+import { refreshFaviconSource } from "./favicon-refresh.js";
+import {
+  fetchBookmarkCustomImage,
+  mapWithConcurrency,
+  refreshBookmarkImages,
+} from "./bookmark-image-refresh.js";
 import {
   cleanupOrphanCustomIcons,
+  customIconStorageKey,
   customIconIdFromStorageKey,
   loadCustomIconRecords,
   moveCustomIconRecords,
@@ -125,6 +131,7 @@ const breadcrumbs = document.querySelector("#breadcrumbs");
 const itemCount = document.querySelector("#item-count");
 const bookmarkList = document.querySelector("#bookmark-list");
 const statusMessage = document.querySelector("#status-message");
+const selectionStatus = document.querySelector("#selection-status");
 const commandStatus = document.querySelector("#command-status");
 const typeaheadStatus = document.querySelector("#typeahead-status");
 const searchShell = document.querySelector("#search-shell");
@@ -136,6 +143,7 @@ const sortDirection = document.querySelector("#sort-direction");
 const sortBookmarksButton = document.querySelector("#sort-bookmarks");
 const viewModeButtons = [...document.querySelectorAll("[data-view-mode]")];
 const layoutModeSelect = document.querySelector("#layout-mode");
+const iconModeButtons = [...document.querySelectorAll("[data-icon-mode]")];
 const contextMenu = document.querySelector("#bookmark-menu");
 const contextEditButton = document.querySelector("#context-edit");
 const contextEditRawButton = document.querySelector("#context-edit-raw");
@@ -146,7 +154,9 @@ const contextCutButton = document.querySelector("#context-cut");
 const contextCopyButton = document.querySelector("#context-copy");
 const contextPasteButton = document.querySelector("#context-paste");
 const pickCustomIconButton = document.querySelector("#pick-custom-icon");
+const updateCustomImageButton = document.querySelector("#update-custom-image");
 const refreshFaviconButton = document.querySelector("#refresh-favicon");
+const updateBothImagesButton = document.querySelector("#update-both-images");
 const contextOpenButtons = new Map([
   [document.querySelector("#context-open-tab"), "tab"],
   [document.querySelector("#context-open-window"), "window"],
@@ -196,8 +206,13 @@ let manualFolders = [];
 let virtualFolderStyle = normalizeVirtualFolderStyle();
 let viewMode = "rules";
 let layoutMode = "list";
+let bookmarkIconMode = "custom";
 let collapsedFolderIds = new Set();
 let customIcons = {};
+let refreshBatchSize = 1;
+let customImageRefreshRunning = false;
+let faviconRefreshRunning = false;
+let combinedImageRefreshRunning = false;
 let pendingIconTarget;
 let iconCropX = 50;
 let iconCropY = 50;
@@ -210,7 +225,6 @@ let helpView;
 let helpTrigger;
 const collapsedRuleIds = new Set();
 const collapsedBookmarkingRuleGroupIds = new Set();
-const queueFaviconRefresh = createFaviconRefreshQueue(3);
 let ruleContextMenu;
 
 function folderName(folder) {
@@ -359,6 +373,24 @@ function setLayoutMode(mode) {
   layoutMode = ["tiles", "gallery"].includes(mode) ? mode : "list";
   syncLayoutMode();
   chrome.storage.local.set({ bookmarkLayoutMode: layoutMode }).catch(console.error);
+}
+
+function syncBookmarkIconMode() {
+  for (const button of iconModeButtons) {
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.iconMode === bookmarkIconMode),
+    );
+  }
+}
+
+function setBookmarkIconMode(mode) {
+  bookmarkIconMode = mode === "favicon" ? "favicon" : "custom";
+  syncBookmarkIconMode();
+  chrome.storage.local.set({ bookmarkIconMode }).catch(console.error);
+  const view = captureViewState();
+  selectFolder(selectedFolderId);
+  restoreViewState(view);
 }
 
 function extendTypeaheadBuffer(character) {
@@ -511,6 +543,12 @@ function selectedListNodes() {
     .filter(Boolean);
 }
 
+function renderSelectionStatus() {
+  const count = getItems().filter((item) => item.classList.contains("selected")).length;
+  selectionStatus.hidden = count < 2;
+  selectionStatus.textContent = count < 2 ? "" : `${count} items selected`;
+}
+
 function applySelection(index, options = {}) {
   const items = getItems();
   const selectedIndexes = items.flatMap((item, itemIndex) =>
@@ -538,11 +576,13 @@ function applySelection(index, options = {}) {
     activeItem.focus({ preventScroll: true });
     activeItem.scrollIntoView({ block: "nearest" });
   }
+  renderSelectionStatus();
 }
 
 function selectAllItems() {
   const items = getItems();
   if (items.length === 0) {
+    renderSelectionStatus();
     return;
   }
 
@@ -554,6 +594,7 @@ function selectAllItems() {
   }
   items[activeIndex].focus({ preventScroll: true });
   items[activeIndex].scrollIntoView({ block: "nearest" });
+  renderSelectionStatus();
 }
 
 function captureViewState() {
@@ -603,6 +644,7 @@ function restoreViewState(view) {
   } else if (view.listHadFocus) {
     (items[activeIndex] ?? bookmarkList).focus({ preventScroll: true });
   }
+  renderSelectionStatus();
 }
 
 function cloneClipboardNode(node) {
@@ -957,7 +999,17 @@ function showContextMenu(event, node, item, { selectListItem = true } = {}) {
   contextCopyButton.disabled = nodes.length === 0 || nodes.some((candidate) => candidate.virtual);
   contextPasteButton.disabled = !bookmarkClipboard || !contextPasteTarget(nodes);
   pickCustomIconButton.disabled = nodes.length !== 1;
-  refreshFaviconButton.disabled = urls.length === 0;
+  updateCustomImageButton.hidden =
+    nodes.length === 0 || nodes.some((candidate) => !candidate.url);
+  updateCustomImageButton.disabled =
+    customImageRefreshRunning || combinedImageRefreshRunning;
+  refreshFaviconButton.hidden =
+    nodes.length === 0 || nodes.some((candidate) => !candidate.url);
+  refreshFaviconButton.disabled = faviconRefreshRunning || combinedImageRefreshRunning;
+  updateBothImagesButton.hidden =
+    nodes.length === 0 || nodes.some((candidate) => !candidate.url);
+  updateBothImagesButton.disabled =
+    customImageRefreshRunning || faviconRefreshRunning || combinedImageRefreshRunning;
   for (const button of contextOpenButtons.keys()) {
     button.disabled = urls.length === 0;
     if (contextOpenButtons.get(button) === "split" && typeof chrome.tabs.createSplit !== "function") {
@@ -2574,6 +2626,12 @@ function renderSettingsPage() {
   const manualColor = document.createElement("input");
   manualColor.type = "color";
   manualColor.value = virtualFolderStyle.manualColor;
+  const imageRefreshBatchSize = document.createElement("input");
+  imageRefreshBatchSize.type = "number";
+  imageRefreshBatchSize.min = "1";
+  imageRefreshBatchSize.max = "10";
+  imageRefreshBatchSize.step = "1";
+  imageRefreshBatchSize.value = String(refreshBatchSize);
   const addField = (labelText, control) => {
     const label = document.createElement("label");
     label.append(labelText, control);
@@ -2583,6 +2641,7 @@ function renderSettingsPage() {
   addField("Marker shape", shape);
   addField("Rule virtual folder", ruleColor);
   addField("Manual virtual folder", manualColor);
+  addField("Concurrent refresh tabs", imageRefreshBatchSize);
 
   const preview = document.createElement("div");
   preview.className = "folder-style-preview";
@@ -2619,6 +2678,14 @@ function renderSettingsPage() {
   shape.addEventListener("change", update);
   ruleColor.addEventListener("input", update);
   manualColor.addEventListener("input", update);
+  imageRefreshBatchSize.addEventListener("change", () => {
+    refreshBatchSize = Math.min(
+      10,
+      Math.max(1, Math.floor(Number(imageRefreshBatchSize.value)) || 1),
+    );
+    imageRefreshBatchSize.value = String(refreshBatchSize);
+    chrome.storage.local.set({ refreshBatchSize }).catch(console.error);
+  });
   renderPreview();
   card.append(header, fields, preview);
 
@@ -2936,6 +3003,7 @@ function selectFolder(id) {
     : `${children.length} ${children.length === 1 ? "item" : "items"}`;
   bookmarkList.replaceChildren(...children.map(createItem));
   applyCutStyle();
+  renderSelectionStatus();
 
   for (const button of folderTree.querySelectorAll(".folder-button")) {
     const isSelected = button.dataset.id === id;
@@ -2970,10 +3038,12 @@ function createItem(node) {
   icon.className = "item-icon";
   icon.setAttribute("aria-hidden", "true");
 
-  if (customIcons[node.id]) {
-    renderFolderIcon(icon, customIcons[node.id], node.url ? "↗" : "📁");
-  } else if (node.url) {
-    renderFavicon(icon, node.url);
+  if (node.url) {
+    if (bookmarkIconMode === "custom" && customIcons[node.id]) {
+      renderFolderIcon(icon, customIcons[node.id], "↗");
+    } else {
+      renderFavicon(icon, node.url);
+    }
   } else {
     renderFolderIcon(icon, customIcons[node.id], node.virtual ? "🗂️" : "📁");
   }
@@ -3413,11 +3483,14 @@ async function loadBookmarks() {
       virtualFolderStyle: savedVirtualFolderStyle,
       bookmarkViewMode,
       bookmarkLayoutMode,
+      bookmarkIconMode: savedBookmarkIconMode,
       markdeckPage,
       markdeckRulesFolderId,
       collapsedFolderIds: savedCollapsedFolderIds,
       collapsedRuleIds: savedCollapsedRuleIds,
       collapsedBookmarkingRuleGroupIds: savedCollapsedBookmarkingRuleGroupIds,
+      refreshBatchSize: savedRefreshBatchSize,
+      customImageRefreshBatchSize: legacyImageRefreshBatchSize,
     } = await chrome.storage.local.get([
       "selectedFolderId",
       "bookmarkSort",
@@ -3431,11 +3504,14 @@ async function loadBookmarks() {
       "virtualFolderStyle",
       "bookmarkViewMode",
       "bookmarkLayoutMode",
+      "bookmarkIconMode",
       "markdeckPage",
       "markdeckRulesFolderId",
       "collapsedFolderIds",
       "collapsedRuleIds",
       "collapsedBookmarkingRuleGroupIds",
+      "customImageRefreshBatchSize",
+      "refreshBatchSize",
     ]);
     sortSettings = normalizeSortSettings(bookmarkSort);
     globalRules = ensureDefaultRules(bookmarkRules);
@@ -3453,6 +3529,13 @@ async function loadBookmarks() {
       bookmarkingRuleGroups,
     );
     pageRules = normalizePageRules(savedPageRules);
+    refreshBatchSize = Math.min(
+      10,
+      Math.max(
+        1,
+        Math.floor(Number(savedRefreshBatchSize ?? legacyImageRefreshBatchSize)) || 1,
+      ),
+    );
     pageRuleGroups = normalizeBookmarkingRuleGroups(savedPageRuleGroups);
     const allRuleGroupIds = new Set([
       ...organizationRuleGroups,
@@ -3480,6 +3563,7 @@ async function loadBookmarks() {
       : bookmarkLayoutMode === "cards" || bookmarkLayoutMode === "tiles"
         ? "tiles"
         : "list";
+    bookmarkIconMode = savedBookmarkIconMode === "favicon" ? "favicon" : "custom";
     collapsedFolderIds = new Set(
       Array.isArray(savedCollapsedFolderIds) ? savedCollapsedFolderIds : [],
     );
@@ -3501,6 +3585,7 @@ async function loadBookmarks() {
     syncSortControls();
     syncViewMode();
     syncLayoutMode();
+    syncBookmarkIconMode();
     if (JSON.stringify(bookmarkRules) !== JSON.stringify(globalRules)) {
       chrome.storage.local.set({ bookmarkRules: globalRules }).catch(console.error);
     }
@@ -3756,32 +3841,189 @@ refreshFaviconButton.addEventListener("click", async () => {
   const bookmarks = collectBookmarkNodes(contextSelectionNodes());
   hideContextMenu();
   const urls = [...new Set(bookmarks.map((bookmark) => bookmark.url))];
-  if (urls.length === 0) {
+  if (urls.length === 0 || faviconRefreshRunning) {
     return;
   }
 
-  setStatus(`Refreshing ${urls.length} ${urls.length === 1 ? "favicon" : "favicons"} (up to 3 at a time)…`);
-  const results = await Promise.allSettled(
-    urls.map((url) => queueFaviconRefresh(url, chrome, waitForTab)),
-  );
-  const refreshKey = Date.now();
-  for (const bookmark of bookmarks) {
-    const item = bookmarkList.querySelector(`.bookmark-item[data-id="${CSS.escape(bookmark.id)}"]`);
-    const icon = item?.querySelector(".item-icon");
-    if (icon && !customIcons[bookmark.id]) {
-      renderFavicon(icon, bookmark.url, refreshKey);
+  faviconRefreshRunning = true;
+  setStatus(`Updating ${urls.length} ${urls.length === 1 ? "favicon" : "favicons"} uncached…`);
+  try {
+    const results = await mapWithConcurrency(
+      urls,
+      refreshBatchSize,
+      (url) => refreshFaviconSource(url, chrome, waitForTab),
+      (completed, total) => setStatus(`Updating favicons uncached… ${completed}/${total}`),
+    );
+    const refreshKey = Date.now();
+    for (const bookmark of bookmarks) {
+      const item = bookmarkList.querySelector(`.bookmark-item[data-id="${CSS.escape(bookmark.id)}"]`);
+      const icon = item?.querySelector(".item-icon");
+      if (icon && !customIcons[bookmark.id]) {
+        renderFavicon(icon, bookmark.url, refreshKey);
+      }
     }
+    const failures = results.filter((result) => result.status === "rejected");
+    for (const failure of failures) {
+      console.error(failure.reason);
+    }
+    setStatus(
+      failures.length > 0
+        ? `Updated ${urls.length - failures.length} of ${urls.length} favicons`
+        : `Updated ${urls.length} ${urls.length === 1 ? "favicon" : "favicons"}`,
+      4_000,
+    );
+  } finally {
+    faviconRefreshRunning = false;
   }
-  const failures = results.filter((result) => result.status === "rejected");
-  for (const failure of failures) {
-    console.error(failure.reason);
+});
+
+updateCustomImageButton.addEventListener("click", async () => {
+  const bookmarks = contextSelectionNodes()
+    .map((node) => findNode(root, nativeBookmarkId(node)) ?? node)
+    .filter((node) => node.url);
+  hideContextMenu();
+  if (bookmarks.length === 0 || customImageRefreshRunning) {
+    return;
   }
-  setStatus(
-    failures.length > 0
-      ? `Refreshed ${urls.length - failures.length} of ${urls.length} favicons`
-      : `Refreshed ${urls.length} ${urls.length === 1 ? "favicon" : "favicons"}`,
-    4_000,
-  );
+
+  customImageRefreshRunning = true;
+  setStatus(`Updating custom images for ${bookmarks.length} ${bookmarks.length === 1 ? "bookmark" : "bookmarks"}…`);
+  try {
+    const results = await mapWithConcurrency(
+      bookmarks,
+      refreshBatchSize,
+      (bookmark) => fetchBookmarkCustomImage(
+        bookmark,
+        bookmarkingRules,
+        chrome,
+        fetch,
+        waitForTab,
+      ),
+      (completed, total) => setStatus(`Updating custom images… ${completed}/${total}`),
+    );
+    const updates = {};
+    for (const result of results) {
+      if (result.status === "fulfilled") {
+        customIcons[result.value.bookmark.id] = result.value.icon;
+        updates[customIconStorageKey(result.value.bookmark.id)] = result.value.icon;
+      } else {
+        console.error(result.reason);
+      }
+    }
+    const updated = Object.keys(updates).length;
+    if (updated > 0) {
+      await chrome.storage.local.set(updates);
+      await refreshBookmarks(selectedFolderId, { preserveView: true });
+    }
+    setStatus(
+      updated === bookmarks.length
+        ? `Updated ${updated} custom ${updated === 1 ? "image" : "images"}`
+        : `Updated ${updated} of ${bookmarks.length} custom images`,
+      5_000,
+    );
+  } catch (error) {
+    console.error(error);
+    setStatus(
+      error instanceof Error ? error.message : "Could not update custom images",
+      5_000,
+    );
+  } finally {
+    customImageRefreshRunning = false;
+  }
+});
+
+updateBothImagesButton.addEventListener("click", async () => {
+  const bookmarks = contextSelectionNodes()
+    .map((node) => findNode(root, nativeBookmarkId(node)) ?? node)
+    .filter((node) => node.url);
+  hideContextMenu();
+  if (
+    bookmarks.length === 0 ||
+    customImageRefreshRunning ||
+    faviconRefreshRunning ||
+    combinedImageRefreshRunning
+  ) {
+    return;
+  }
+
+  const bookmarksByUrl = new Map();
+  for (const bookmark of bookmarks) {
+    const matches = bookmarksByUrl.get(bookmark.url) ?? [];
+    matches.push(bookmark);
+    bookmarksByUrl.set(bookmark.url, matches);
+  }
+  const pages = [...bookmarksByUrl.values()].map(([bookmark]) => bookmark);
+  customImageRefreshRunning = true;
+  faviconRefreshRunning = true;
+  combinedImageRefreshRunning = true;
+  setStatus(`Updating favicon and custom image… 0/${pages.length}`);
+  try {
+    const results = await mapWithConcurrency(
+      pages,
+      refreshBatchSize,
+      (bookmark) => refreshBookmarkImages(
+        bookmark,
+        bookmarkingRules,
+        chrome,
+        fetch,
+        waitForTab,
+      ),
+      (completed, total) => setStatus(
+        `Updating favicon and custom image… ${completed}/${total}`,
+      ),
+    );
+    const updates = {};
+    let faviconCount = 0;
+    let customImageCount = 0;
+    for (const result of results) {
+      if (result.status === "rejected") {
+        console.error(result.reason);
+        continue;
+      }
+      const targets = bookmarksByUrl.get(result.value.bookmark.url) ?? [];
+      faviconCount += targets.length;
+      if (result.value.icon) {
+        for (const bookmark of targets) {
+          customIcons[bookmark.id] = result.value.icon;
+          updates[customIconStorageKey(bookmark.id)] = result.value.icon;
+          customImageCount += 1;
+        }
+      } else {
+        console.error(result.value.imageError);
+      }
+    }
+    if (Object.keys(updates).length > 0) {
+      await chrome.storage.local.set(updates);
+    }
+    await refreshBookmarks(selectedFolderId, { preserveView: true });
+    const refreshKey = Date.now();
+    for (const bookmark of bookmarks) {
+      if (bookmarkIconMode === "custom" && customIcons[bookmark.id]) {
+        continue;
+      }
+      const item = bookmarkList.querySelector(
+        `.bookmark-item[data-id="${CSS.escape(bookmark.id)}"]`,
+      );
+      const icon = item?.querySelector(".item-icon");
+      if (icon) {
+        renderFavicon(icon, bookmark.url, refreshKey);
+      }
+    }
+    setStatus(
+      `Updated ${faviconCount} favicons and ${customImageCount} custom images`,
+      5_000,
+    );
+  } catch (error) {
+    console.error(error);
+    setStatus(
+      error instanceof Error ? error.message : "Could not update bookmark images",
+      5_000,
+    );
+  } finally {
+    customImageRefreshRunning = false;
+    faviconRefreshRunning = false;
+    combinedImageRefreshRunning = false;
+  }
 });
 
 pickCustomIconButton.addEventListener("click", () => {
@@ -4177,6 +4419,9 @@ for (const button of viewModeButtons) {
   button.addEventListener("click", () => setViewMode(button.dataset.viewMode));
 }
 layoutModeSelect.addEventListener("change", () => setLayoutMode(layoutModeSelect.value));
+for (const button of iconModeButtons) {
+  button.addEventListener("click", () => setBookmarkIconMode(button.dataset.iconMode));
+}
 helpToggle.addEventListener("click", () => toggleHelp("interface", helpToggle));
 keyboardHelpToggle.addEventListener("click", () => toggleHelp("keyboard", keyboardHelpToggle));
 helpClose.addEventListener("click", () => closeHelp({ restoreFocus: true }));
@@ -4277,7 +4522,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
         refreshBookmarks(selectedFolderId, { preserveView: true }).catch(console.error);
       }
     }).catch(console.error);
-  } else if (changed && root) {
+  } else if (changed && root && !customImageRefreshRunning) {
     refreshBookmarks(selectedFolderId, { preserveView: true }).catch(console.error);
   }
 });

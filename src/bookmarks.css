@@ -851,6 +851,7 @@ a {
 }
 
 .settings-fields select,
+.settings-fields input[type="number"],
 .settings-fields input[type="color"] {
   width: 100%;
   height: 34px;
@@ -860,6 +861,11 @@ a {
 }
 
 .settings-fields select {
+  padding: 0 8px;
+  color: #343a36;
+}
+
+.settings-fields input[type="number"] {
   padding: 0 8px;
   color: #343a36;
 }
@@ -1669,11 +1675,13 @@ kbd {
   text-align: center;
 }
 
+.selection-status[hidden],
 .mode-status[hidden],
 .typeahead-status[hidden] {
   display: none;
 }
 
+.selection-status,
 .mode-status,
 .typeahead-status {
   overflow: hidden;
@@ -1685,6 +1693,10 @@ kbd {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.content.showing-rules .selection-status {
+  display: none;
 }
 
 .context-menu[hidden] {
@@ -2188,6 +2200,7 @@ kbd {
   }
 
   .settings-fields select,
+  .settings-fields input[type="number"],
   .settings-fields input[type="color"],
   .folder-style-preview-item {
     border-color: #3a443e;
@@ -2408,6 +2421,7 @@ kbd {
     background: #303a34;
   }
 
+  .selection-status,
   .mode-status,
   .typeahead-status {
     color: #151a17;

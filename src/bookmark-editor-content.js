@@ -577,6 +577,17 @@
     }
   }, true);
 
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type !== "markdeck:extract-page-image") {
+      return false;
+    }
+    const image = findPageImage(message.rules);
+    sendResponse(image.url
+      ? { ok: true, url: image.url, ruleName: image.rule.name }
+      : { ok: false, error: image.error || "No page-image rule found a usable image" });
+    return false;
+  });
+
   const observeHead = () => {
     const isPageIcon = (node) =>
       node instanceof Element &&

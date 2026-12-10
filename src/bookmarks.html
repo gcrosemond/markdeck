@@ -77,6 +77,10 @@
               <option value="tiles">Tiles</option>
               <option value="gallery">Cards</option>
             </select>
+            <div class="view-switch" aria-label="Bookmark icons">
+              <button type="button" data-icon-mode="custom" aria-pressed="true">Custom images</button>
+              <button type="button" data-icon-mode="favicon" aria-pressed="false">Favicons</button>
+            </div>
             <button id="folder-rules" class="secondary-button" type="button">Folder rules…</button>
             <div class="sort-controls" aria-label="Sort bookmarks">
               <select id="sort-by" aria-label="Sort bookmarks by">
@@ -116,6 +120,7 @@
         ></div>
         <div id="statusbar" class="statusbar" role="status" aria-live="polite">
           <span id="status-message"></span>
+          <span id="selection-status" class="selection-status" hidden></span>
           <span id="command-status" class="mode-status" hidden></span>
           <span id="typeahead-status" class="typeahead-status" hidden></span>
           <button
@@ -195,8 +200,10 @@
       <button id="context-copy" type="button" role="menuitem">Copy</button>
       <button id="context-paste" type="button" role="menuitem">Paste</button>
       <hr role="separator" />
-      <button id="pick-custom-icon" type="button" role="menuitem">Choose custom icon</button>
-      <button id="refresh-favicon" type="button" role="menuitem">Refresh favicon</button>
+      <button id="pick-custom-icon" type="button" role="menuitem">Choose custom image</button>
+      <button id="update-both-images" type="button" role="menuitem">Update favicon and custom image</button>
+      <button id="update-custom-image" type="button" role="menuitem">Update custom image from rules</button>
+      <button id="refresh-favicon" type="button" role="menuitem">Update favicon uncached</button>
       <hr role="separator" />
       <button id="context-open-tab" type="button" role="menuitem">Open in new tab</button>
       <button id="context-open-window" type="button" role="menuitem">Open in new window</button>
