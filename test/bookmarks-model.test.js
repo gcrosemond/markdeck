@@ -17,12 +17,33 @@ import {
   listVisibleFolders,
   moveSelectionIndex,
   normalizeCustomIcon,
+  normalizeVirtualFolderStyle,
   nativeBookmarkId,
   normalizeSortSettings,
   sortBookmarkNodes,
   treeNavigationAction,
   updateSelection,
 } from "../src/bookmarks-model.js";
+
+test("normalizes virtual folder marker appearance", () => {
+  assert.deepEqual(normalizeVirtualFolderStyle(), {
+    placement: "icon",
+    shape: "circle",
+    ruleColor: "#2563eb",
+    manualColor: "#d65a00",
+  });
+  assert.deepEqual(normalizeVirtualFolderStyle({
+    placement: "name",
+    shape: "pill",
+    ruleColor: "#ABCDEF",
+    manualColor: "invalid",
+  }), {
+    placement: "name",
+    shape: "pill",
+    ruleColor: "#abcdef",
+    manualColor: "#d65a00",
+  });
+});
 
 const tree = {
   id: "0",

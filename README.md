@@ -106,8 +106,10 @@ dialog and Escape cancels it.
 
 Right-click a folder or bookmark to assign an emoji, image URL, or uploaded
 image/SVG. Custom icons are especially visible in **Cards** layout. Virtual
-folders carry a `VIRTUAL` badge so they remain identifiable when their icon is
-overridden.
+folders carry a `V` marker while manually grouped folders carry an `M`, so both
+remain identifiable when their icon is overridden. The **Settings** page beside
+the rule pages can place these markers on the icon or after the folder name and
+customize their shape and separate colors.
 
 The context menu supports editing, deleting, clipboard actions, custom icons,
 queued favicon refreshes, and opening the selection in tabs, windows, a tab

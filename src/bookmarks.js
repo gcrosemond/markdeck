@@ -16,6 +16,7 @@ import {
   nativeBookmarkId,
   normalizeCustomIcon,
   normalizeSortSettings,
+  normalizeVirtualFolderStyle,
   sortBookmarkNodes,
   treeNavigationAction,
   updateSelection,
@@ -100,6 +101,7 @@ const content = document.querySelector(".content");
 const rulesNavigation = document.querySelector("#rules-navigation");
 const bookmarkingRulesNavigation = document.querySelector("#bookmarking-rules-navigation");
 const pageRulesNavigation = document.querySelector("#page-rules-navigation");
+const settingsNavigation = document.querySelector("#settings-navigation");
 const rulesPage = document.querySelector("#rules-page");
 const rulesPageList = document.querySelector("#rules-page-list");
 const addRuleButton = document.querySelector("#add-rule");
@@ -177,6 +179,7 @@ let globalRules = createDefaultRules();
 let bookmarkingRules = [];
 let pageRules = [];
 let manualFolders = [];
+let virtualFolderStyle = normalizeVirtualFolderStyle();
 let viewMode = "rules";
 let layoutMode = "list";
 let collapsedFolderIds = new Set();
@@ -187,6 +190,7 @@ let iconCropY = 50;
 let showingRulesPage = false;
 let showingBookmarkingRulesPage = false;
 let showingPageRulesPage = false;
+let showingSettingsPage = false;
 let rulesPageFolderId;
 let helpView;
 let helpTrigger;
@@ -994,6 +998,20 @@ function renderFolderIcon(container, value, fallback = "📁") {
     return;
   }
   container.textContent = icon.src;
+}
+
+function renderFolderTypeBadge(iconContainer, nameContainer, node) {
+  if (!node.virtual) {
+    return;
+  }
+  const badge = document.createElement("span");
+  badge.className = `folder-type-badge ${node.manual ? "manual" : "rule"} ${virtualFolderStyle.placement === "name" ? "after-name" : "on-icon"} shape-${virtualFolderStyle.shape}`;
+  badge.textContent = node.manual ? "M" : "V";
+  badge.style.setProperty(
+    "--folder-badge-color",
+    node.manual ? virtualFolderStyle.manualColor : virtualFolderStyle.ruleColor,
+  );
+  (virtualFolderStyle.placement === "name" ? nameContainer : iconContainer).append(badge);
 }
 
 function globalRuleList() {
@@ -2232,8 +2250,98 @@ function renderFolderRulesPage() {
   rulesPageList.replaceChildren(...cards);
 }
 
+function saveVirtualFolderStyle() {
+  virtualFolderStyle = normalizeVirtualFolderStyle(virtualFolderStyle);
+  chrome.storage.local.set({ virtualFolderStyle }).catch(console.error);
+  if (root) {
+    renderFolderTree();
+    selectFolder(selectedFolderId);
+  }
+}
+
+function renderSettingsPage() {
+  const card = document.createElement("article");
+  card.className = "global-rule-card settings-card";
+  const header = document.createElement("header");
+  const title = document.createElement("strong");
+  title.textContent = "Virtual folder markers";
+  header.append(title);
+
+  const fields = document.createElement("div");
+  fields.className = "settings-fields";
+  const placement = document.createElement("select");
+  placement.append(
+    new Option("On folder icon", "icon"),
+    new Option("After folder name", "name"),
+  );
+  placement.value = virtualFolderStyle.placement;
+  const shape = document.createElement("select");
+  shape.append(
+    new Option("Circle", "circle"),
+    new Option("Rounded square", "rounded"),
+    new Option("Pill", "pill"),
+  );
+  shape.value = virtualFolderStyle.shape;
+  const ruleColor = document.createElement("input");
+  ruleColor.type = "color";
+  ruleColor.value = virtualFolderStyle.ruleColor;
+  const manualColor = document.createElement("input");
+  manualColor.type = "color";
+  manualColor.value = virtualFolderStyle.manualColor;
+  const addField = (labelText, control) => {
+    const label = document.createElement("label");
+    label.append(labelText, control);
+    fields.append(label);
+  };
+  addField("Marker placement", placement);
+  addField("Marker shape", shape);
+  addField("Rule virtual folder", ruleColor);
+  addField("Manual virtual folder", manualColor);
+
+  const preview = document.createElement("div");
+  preview.className = "folder-style-preview";
+  const renderPreview = () => {
+    preview.replaceChildren();
+    for (const node of [
+      { id: "preview-rule", title: "Rule virtual folder", virtual: true },
+      { id: "preview-manual", title: "Manual virtual folder", virtual: true, manual: true },
+    ]) {
+      const row = document.createElement("span");
+      row.className = "folder-style-preview-item";
+      const icon = document.createElement("span");
+      icon.className = "tree-folder-icon";
+      icon.setAttribute("aria-hidden", "true");
+      renderFolderIcon(icon, undefined, "🗂️");
+      const name = document.createElement("span");
+      name.textContent = node.title;
+      row.append(icon, name);
+      renderFolderTypeBadge(icon, row, node);
+      preview.append(row);
+    }
+  };
+  const update = () => {
+    virtualFolderStyle = normalizeVirtualFolderStyle({
+      placement: placement.value,
+      shape: shape.value,
+      ruleColor: ruleColor.value,
+      manualColor: manualColor.value,
+    });
+    saveVirtualFolderStyle();
+    renderPreview();
+  };
+  placement.addEventListener("change", update);
+  shape.addEventListener("change", update);
+  ruleColor.addEventListener("input", update);
+  manualColor.addEventListener("input", update);
+  renderPreview();
+  card.append(header, fields, preview);
+  rulesPageList.replaceChildren(card);
+}
+
 function renderRulesPage() {
-  if (showingPageRulesPage) {
+  if (showingSettingsPage) {
+    renderSettingsPage();
+  } else if (showingPageRulesPage) {
     renderPageRulesPage();
   } else if (showingBookmarkingRulesPage) {
     renderBookmarkingRulesPage();
@@ -2248,6 +2356,7 @@ function showRulesPage({ folderId, persist = true } = {}) {
   showingRulesPage = true;
   showingBookmarkingRulesPage = false;
   showingPageRulesPage = false;
+  showingSettingsPage = false;
   rulesPageFolderId = folderId;
   resetSearch();
   hideContextMenu();
@@ -2259,6 +2368,8 @@ function showRulesPage({ folderId, persist = true } = {}) {
   bookmarkingRulesNavigation.removeAttribute("aria-current");
   pageRulesNavigation.classList.remove("selected");
   pageRulesNavigation.removeAttribute("aria-current");
+  settingsNavigation.classList.remove("selected");
+  settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = Boolean(folderId);
   const folder = folderId ? findNode(viewRoot, folderId) : undefined;
   rulesPageEyebrow.textContent = folderId ? "Folder rules" : "Global";
@@ -2279,6 +2390,7 @@ function showBookmarkingRulesPage({ persist = true } = {}) {
   showingRulesPage = true;
   showingBookmarkingRulesPage = true;
   showingPageRulesPage = false;
+  showingSettingsPage = false;
   rulesPageFolderId = undefined;
   resetSearch();
   hideContextMenu();
@@ -2290,6 +2402,8 @@ function showBookmarkingRulesPage({ persist = true } = {}) {
   bookmarkingRulesNavigation.setAttribute("aria-current", "page");
   pageRulesNavigation.classList.remove("selected");
   pageRulesNavigation.removeAttribute("aria-current");
+  settingsNavigation.classList.remove("selected");
+  settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = false;
   rulesPageEyebrow.textContent = "Global";
   rulesPageTitle.textContent = "Bookmarking Rules";
@@ -2304,6 +2418,7 @@ function showPageRulesPage({ persist = true } = {}) {
   showingRulesPage = true;
   showingBookmarkingRulesPage = false;
   showingPageRulesPage = true;
+  showingSettingsPage = false;
   rulesPageFolderId = undefined;
   resetSearch();
   hideContextMenu();
@@ -2315,6 +2430,8 @@ function showPageRulesPage({ persist = true } = {}) {
   bookmarkingRulesNavigation.removeAttribute("aria-current");
   pageRulesNavigation.classList.add("selected");
   pageRulesNavigation.setAttribute("aria-current", "page");
+  settingsNavigation.classList.remove("selected");
+  settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = false;
   rulesPageEyebrow.textContent = "Global";
   rulesPageTitle.textContent = "Page Rules";
@@ -2325,10 +2442,37 @@ function showPageRulesPage({ persist = true } = {}) {
   }
 }
 
+function showSettingsPage({ persist = true } = {}) {
+  showingRulesPage = true;
+  showingBookmarkingRulesPage = false;
+  showingPageRulesPage = false;
+  showingSettingsPage = true;
+  rulesPageFolderId = undefined;
+  resetSearch();
+  hideContextMenu();
+  content.classList.add("showing-rules");
+  rulesPage.hidden = false;
+  for (const navigation of [rulesNavigation, bookmarkingRulesNavigation, pageRulesNavigation]) {
+    navigation.classList.remove("selected");
+    navigation.removeAttribute("aria-current");
+  }
+  settingsNavigation.classList.add("selected");
+  settingsNavigation.setAttribute("aria-current", "page");
+  addRuleButton.hidden = true;
+  rulesPageEyebrow.textContent = "Appearance";
+  rulesPageTitle.textContent = "Settings";
+  rulesPageIntro.textContent = "Choose how rule-generated and manual virtual folders are identified.";
+  renderRulesPage();
+  if (persist) {
+    chrome.storage.local.set({ markdeckPage: "settings" }).catch(console.error);
+  }
+}
+
 function showBookmarksPage({ persist = true } = {}) {
   showingRulesPage = false;
   showingBookmarkingRulesPage = false;
   showingPageRulesPage = false;
+  showingSettingsPage = false;
   rulesPageFolderId = undefined;
   content.classList.remove("showing-rules");
   rulesPage.hidden = true;
@@ -2338,6 +2482,8 @@ function showBookmarksPage({ persist = true } = {}) {
   bookmarkingRulesNavigation.removeAttribute("aria-current");
   pageRulesNavigation.classList.remove("selected");
   pageRulesNavigation.removeAttribute("aria-current");
+  settingsNavigation.classList.remove("selected");
+  settingsNavigation.removeAttribute("aria-current");
   if (persist) {
     chrome.storage.local.set({ markdeckPage: "bookmarks" }).catch(console.error);
   }
@@ -2479,13 +2625,9 @@ function createItem(node) {
   title.className = "item-title";
   title.textContent = node.title || node.url || "Untitled bookmark";
   details.append(title);
-  if (node.virtual) {
-    const badge = document.createElement("span");
-    badge.className = "virtual-badge";
-    badge.textContent = node.manual ? "MANUAL" : "VIRTUAL";
-    details.append(badge);
+  if (!node.url) {
+    renderFolderTypeBadge(icon, details, node);
   }
-
   const meta = document.createElement("span");
   meta.className = "item-meta";
   if (node.url) {
@@ -2763,13 +2905,17 @@ function setFolderCollapsed(id, collapsed, { focus = false } = {}) {
 function renderGlobalRuleTree() {
   rulesNavigation.classList.toggle(
     "selected",
-    showingRulesPage && !showingBookmarkingRulesPage && !showingPageRulesPage && !rulesPageFolderId,
+    showingRulesPage && !showingBookmarkingRulesPage && !showingPageRulesPage && !showingSettingsPage && !rulesPageFolderId,
   );
   bookmarkingRulesNavigation.classList.toggle(
     "selected",
-    showingRulesPage && showingBookmarkingRulesPage && !showingPageRulesPage,
+    showingRulesPage && showingBookmarkingRulesPage && !showingPageRulesPage && !showingSettingsPage,
   );
-  pageRulesNavigation.classList.toggle("selected", showingRulesPage && showingPageRulesPage);
+  pageRulesNavigation.classList.toggle(
+    "selected",
+    showingRulesPage && showingPageRulesPage && !showingSettingsPage,
+  );
+  settingsNavigation.classList.toggle("selected", showingRulesPage && showingSettingsPage);
 }
 
 function renderFolderTree() {
@@ -2805,12 +2951,7 @@ function renderFolderTree() {
     name.className = "tree-folder-name";
     name.textContent = folderName(node);
     button.append(icon, name);
-    if (node.virtual) {
-      const badge = document.createElement("span");
-      badge.className = "virtual-badge";
-      badge.textContent = node.manual ? "M" : "V";
-      button.append(badge);
-    }
+    renderFolderTypeBadge(icon, button, node);
     button.addEventListener("click", () => {
       showBookmarksPage();
       resetSearch();
@@ -2900,6 +3041,7 @@ async function loadBookmarks() {
       bookmarkingRules: savedBookmarkingRules,
       pageRules: savedPageRules,
       manualFolders: savedManualFolders,
+      virtualFolderStyle: savedVirtualFolderStyle,
       bookmarkViewMode,
       bookmarkLayoutMode,
       markdeckPage,
@@ -2914,6 +3056,7 @@ async function loadBookmarks() {
       "bookmarkingRules",
       "pageRules",
       "manualFolders",
+      "virtualFolderStyle",
       "bookmarkViewMode",
       "bookmarkLayoutMode",
       "markdeckPage",
@@ -2927,6 +3070,7 @@ async function loadBookmarks() {
     bookmarkingRules = normalizeBookmarkingRules(savedBookmarkingRules);
     pageRules = normalizePageRules(savedPageRules);
     manualFolders = normalizeManualFolders(savedManualFolders);
+    virtualFolderStyle = normalizeVirtualFolderStyle(savedVirtualFolderStyle);
     viewMode = bookmarkViewMode === "plain" ? "plain" : "rules";
     layoutMode = bookmarkLayoutMode === "gallery"
       ? "gallery"
@@ -2955,6 +3099,9 @@ async function loadBookmarks() {
     if (JSON.stringify(savedManualFolders ?? []) !== JSON.stringify(manualFolders)) {
       chrome.storage.local.set({ manualFolders }).catch(console.error);
     }
+    if (JSON.stringify(savedVirtualFolderStyle) !== JSON.stringify(virtualFolderStyle)) {
+      chrome.storage.local.set({ virtualFolderStyle }).catch(console.error);
+    }
     await refreshBookmarks(savedFolderId);
     if (markdeckPage === "folderRules" && findNode(viewRoot, markdeckRulesFolderId)) {
       showRulesPage({ folderId: markdeckRulesFolderId, persist: false });
@@ -2964,6 +3111,8 @@ async function loadBookmarks() {
       showBookmarkingRulesPage({ persist: false });
     } else if (markdeckPage === "pageRules") {
       showPageRulesPage({ persist: false });
+    } else if (markdeckPage === "settings") {
+      showSettingsPage({ persist: false });
     } else {
       showBookmarksPage({ persist: false });
     }
@@ -3587,6 +3736,7 @@ helpClose.addEventListener("click", () => closeHelp({ restoreFocus: true }));
 rulesNavigation.addEventListener("click", () => showRulesPage());
 bookmarkingRulesNavigation.addEventListener("click", () => showBookmarkingRulesPage());
 pageRulesNavigation.addEventListener("click", () => showPageRulesPage());
+settingsNavigation.addEventListener("click", () => showSettingsPage());
 folderRulesButton.addEventListener("click", () => {
   const selected = findNode(viewRoot, selectedFolderId);
   const folderId = selected?.id ?? root?.id;

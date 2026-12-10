@@ -31,6 +31,19 @@ export function normalizeCustomIcon(value) {
   };
 }
 
+export function normalizeVirtualFolderStyle(value) {
+  const color = (candidate, fallback) =>
+    typeof candidate === "string" && /^#[0-9a-f]{6}$/i.test(candidate)
+      ? candidate.toLowerCase()
+      : fallback;
+  return {
+    placement: value?.placement === "name" ? "name" : "icon",
+    shape: ["circle", "rounded", "pill"].includes(value?.shape) ? value.shape : "circle",
+    ruleColor: color(value?.ruleColor, "#2563eb"),
+    manualColor: color(value?.manualColor, "#d65a00"),
+  };
+}
+
 export function listFolders(node, depth = 0, folders = []) {
   folders.push({ node, depth });
 
