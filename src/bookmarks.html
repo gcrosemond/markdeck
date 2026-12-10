@@ -94,12 +94,15 @@
         </header>
         <section id="rules-page" class="rules-page" hidden>
           <header>
-            <div>
+            <div class="rules-page-heading">
               <p id="rules-page-eyebrow" class="eyebrow">Global</p>
               <h1 id="rules-page-title">Organization Rules</h1>
               <p id="rules-page-intro" class="rules-intro">Rules run from top to bottom and affect every bookmark folder.</p>
             </div>
-            <button id="add-rule" class="primary-button" type="button">Add rule</button>
+            <div class="rules-page-actions">
+              <button id="add-rule-group" class="secondary-button" type="button" hidden>Add group</button>
+              <button id="add-rule" class="primary-button" type="button">Add rule</button>
+            </div>
           </header>
           <div id="rules-page-list" class="rules-page-list"></div>
         </section>

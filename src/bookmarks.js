@@ -48,10 +48,13 @@ import {
 import {
   changeBookmarkingRuleType,
   createBookmarkingRule,
+  createBookmarkingRuleGroup,
   DESTINATION_FOLDER_RULE_TYPE,
   duplicateBookmarkingRule,
   inspectUrlRegex,
   normalizeBookmarkingRules,
+  normalizeBookmarkingRuleGroups,
+  orderBookmarkingRulesByGroup,
   PAGE_IMAGE_RULE_TYPE,
   reorderBookmarkingRules,
   validateBookmarkingRule,
@@ -73,7 +76,6 @@ import {
   createPageRule,
   duplicatePageRule,
   normalizePageRules,
-  reorderPageRules,
   styledFaviconIcon,
   validatePageRule,
 } from "./page-rules.js";
@@ -100,8 +102,8 @@ import {
 } from "./manual-folders.js";
 
 const BOOKMARK_DRAG_TYPE = "application/x-markdeck-bookmarks";
-const BOOKMARKING_RULE_DRAG_TYPE = "application/x-markdeck-bookmarking-rule";
-const PAGE_RULE_DRAG_TYPE = "application/x-markdeck-page-rule";
+const RULE_CARD_DRAG_TYPE = "application/x-markdeck-rule-card";
+const RULE_GROUP_DRAG_TYPE = "application/x-markdeck-rule-group";
 const IMAGE_SELECTOR_DRAG_TYPE = "application/x-markdeck-image-selector";
 
 const folderTree = document.querySelector("#folder-tree");
@@ -113,6 +115,7 @@ const settingsNavigation = document.querySelector("#settings-navigation");
 const rulesPage = document.querySelector("#rules-page");
 const rulesPageList = document.querySelector("#rules-page-list");
 const addRuleButton = document.querySelector("#add-rule");
+const addRuleGroupButton = document.querySelector("#add-rule-group");
 const folderRulesButton = document.querySelector("#folder-rules");
 const rulesPageEyebrow = document.querySelector("#rules-page-eyebrow");
 const rulesPageTitle = document.querySelector("#rules-page-title");
@@ -184,8 +187,11 @@ let typeaheadBuffer = "";
 let commandPending = false;
 let searchState;
 let globalRules = createDefaultRules();
+let organizationRuleGroups = [];
 let bookmarkingRules = [];
+let bookmarkingRuleGroups = [];
 let pageRules = [];
+let pageRuleGroups = [];
 let manualFolders = [];
 let virtualFolderStyle = normalizeVirtualFolderStyle();
 let viewMode = "rules";
@@ -203,7 +209,9 @@ let rulesPageFolderId;
 let helpView;
 let helpTrigger;
 const collapsedRuleIds = new Set();
+const collapsedBookmarkingRuleGroupIds = new Set();
 const queueFaviconRefresh = createFaviconRefreshQueue(3);
+let ruleContextMenu;
 
 function folderName(folder) {
   return folder?.title || "All bookmarks";
@@ -1027,7 +1035,10 @@ function globalRuleList() {
 }
 
 function syncRulesAfterEdit({ renderPage = false } = {}) {
-  chrome.storage.local.set({ bookmarkRules: globalRules }).catch(console.error);
+  chrome.storage.local.set({
+    bookmarkRules: globalRules,
+    organizationRuleGroups,
+  }).catch(console.error);
   if (root) {
     viewRoot = currentViewRoot();
     renderFolderTree();
@@ -1045,14 +1056,21 @@ function replaceGlobalRules(rules) {
 }
 
 function syncBookmarkingRules({ renderPage = false } = {}) {
-  chrome.storage.local.set({ bookmarkingRules }).catch(console.error);
+  chrome.storage.local.set({ bookmarkingRules, bookmarkingRuleGroups }).catch(console.error);
   if (renderPage) {
     renderRulesPage();
   }
 }
 
+function syncCollapsedRules() {
+  chrome.storage.local.set({
+    collapsedRuleIds: [...collapsedRuleIds],
+    collapsedBookmarkingRuleGroupIds: [...collapsedBookmarkingRuleGroupIds],
+  }).catch(console.error);
+}
+
 function syncPageRules({ renderPage = false } = {}) {
-  chrome.storage.local.set({ pageRules }).catch(console.error);
+  chrome.storage.local.set({ pageRules, pageRuleGroups }).catch(console.error);
   if (renderPage) {
     renderRulesPage();
   }
@@ -1190,12 +1208,6 @@ function showPathPicker(source, onChoose) {
   list.querySelector("button")?.focus();
 }
 
-function clearBookmarkingRuleDragStyles() {
-  for (const card of rulesPageList.querySelectorAll(".bookmarking-rule-card")) {
-    card.classList.remove("dragging", "drop-before", "drop-after");
-  }
-}
-
 function createRuleFoldButton(card, rule) {
   const button = document.createElement("button");
   const render = () => {
@@ -1214,6 +1226,7 @@ function createRuleFoldButton(card, rule) {
     } else {
       collapsedRuleIds.add(rule.id);
     }
+    syncCollapsedRules();
     render();
   });
   render();
@@ -1243,20 +1256,384 @@ function createRuleEnabledToggle(rule, onChange) {
   return button;
 }
 
+function ruleCategoryState(category) {
+  if (category === "organization") {
+    return {
+      groups: organizationRuleGroups,
+      rules: globalRuleList(),
+      setGroups: (groups) => organizationRuleGroups = groups,
+      setRules: replaceGlobalRules,
+      sync: syncRulesAfterEdit,
+    };
+  }
+  if (category === "page") {
+    return {
+      groups: pageRuleGroups,
+      rules: pageRules,
+      setGroups: (groups) => pageRuleGroups = groups,
+      setRules: (rules) => pageRules = rules,
+      sync: syncPageRules,
+    };
+  }
+  return {
+    groups: bookmarkingRuleGroups,
+    rules: bookmarkingRules,
+    setGroups: (groups) => bookmarkingRuleGroups = groups,
+    setRules: (rules) => bookmarkingRules = rules,
+    sync: syncBookmarkingRules,
+  };
+}
+
+function saveRuleCategory(category, rules, groups, { renderPage = true } = {}) {
+  const state = ruleCategoryState(category);
+  state.setGroups(groups);
+  state.setRules(orderBookmarkingRulesByGroup(rules, groups));
+  state.sync({ renderPage });
+}
+
+function moveRule(category, ruleId, destination) {
+  const state = ruleCategoryState(category);
+  const rule = state.rules.find((candidate) => candidate.id === ruleId);
+  if (!rule) {
+    return;
+  }
+  const peers = state.rules.filter(
+    (candidate) => (candidate.groupId ?? "") === (rule.groupId ?? ""),
+  );
+  const index = peers.indexOf(rule);
+  const targetIndex = destination === "first"
+    ? 0
+    : destination === "last"
+      ? peers.length - 1
+      : index + (destination === "up" ? -1 : 1);
+  const target = peers[targetIndex];
+  if (!target || target === rule) {
+    return;
+  }
+  const reordered = reorderBookmarkingRules(
+    state.rules,
+    rule.id,
+    target.id,
+    destination === "down" || destination === "last",
+  );
+  saveRuleCategory(category, reordered, state.groups);
+}
+
+function assignRuleGroup(category, ruleId, groupId) {
+  const state = ruleCategoryState(category);
+  const rule = state.rules.find((candidate) => candidate.id === ruleId);
+  if (!rule) {
+    return;
+  }
+  rule.groupId = groupId || undefined;
+  saveRuleCategory(category, state.rules, state.groups);
+}
+
+function showRuleContextMenu(event, category, rule) {
+  event.preventDefault();
+  ruleContextMenu?.remove();
+  const menu = document.createElement("div");
+  ruleContextMenu = menu;
+  menu.className = "context-menu rule-context-menu";
+  menu.setAttribute("role", "menu");
+  const positionMenu = () => {
+    const bounds = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(event.clientX, innerWidth - bounds.width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - bounds.height - 8))}px`;
+  };
+  const addButton = (label, action, disabled = false, close = true) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.disabled = disabled;
+    button.addEventListener("click", () => {
+      if (close) {
+        menu.remove();
+        ruleContextMenu = undefined;
+      }
+      action();
+    });
+    menu.append(button);
+  };
+  const state = ruleCategoryState(category);
+  const peers = state.rules.filter(
+    (candidate) => (candidate.groupId ?? "") === (rule.groupId ?? ""),
+  );
+  const index = peers.indexOf(rule);
+  const renderMain = () => {
+    menu.replaceChildren();
+    addButton("Move up", () => moveRule(category, rule.id, "up"), index <= 0);
+    addButton("Move down", () => moveRule(category, rule.id, "down"), index >= peers.length - 1);
+    addButton("Move first", () => moveRule(category, rule.id, "first"), index <= 0);
+    addButton("Move last", () => moveRule(category, rule.id, "last"), index >= peers.length - 1);
+    menu.append(document.createElement("hr"));
+    addButton("Add to group ›", renderGroups, false, false);
+    positionMenu();
+  };
+  const renderGroups = () => {
+    menu.replaceChildren();
+    addButton("‹ Back", renderMain, false, false);
+    menu.append(document.createElement("hr"));
+    addButton("New group…", () => {
+      const group = createBookmarkingRuleGroup();
+      state.groups.push(group);
+      rule.groupId = group.id;
+      saveRuleCategory(category, state.rules, state.groups);
+      const input = rulesPageList.querySelector(
+        `[data-group-id="${CSS.escape(group.id)}"] .bookmarking-rule-group-name`,
+      );
+      input?.focus();
+      input?.select();
+    });
+    addButton("No group", () => assignRuleGroup(category, rule.id), !rule.groupId);
+    for (const group of state.groups) {
+      addButton(
+        group.name,
+        () => assignRuleGroup(category, rule.id, group.id),
+        rule.groupId === group.id,
+      );
+    }
+    positionMenu();
+    menu.querySelector("button:not(:disabled)")?.focus();
+  };
+  document.body.append(menu);
+  renderMain();
+  menu.querySelector("button:not(:disabled)")?.focus();
+}
+
+function parseRuleDragPayload(event, type) {
+  try {
+    return JSON.parse(event.dataTransfer.getData(type) || "null");
+  } catch {
+    return undefined;
+  }
+}
+
+function renderGroupedRuleCards(category, rules, cards, groups) {
+  const cardById = new Map(cards.map((card) => [card.dataset.ruleId, card]));
+  const clearStyles = () => {
+    for (const node of rulesPageList.querySelectorAll(".dragging, .drop-before, .drop-after, .drop-inside")) {
+      node.classList.remove("dragging", "drop-before", "drop-after", "drop-inside");
+    }
+  };
+  for (const rule of rules) {
+    const card = cardById.get(rule.id);
+    if (!card) {
+      continue;
+    }
+    let canStartDrag = false;
+    card.draggable = true;
+    card.addEventListener("pointerdown", (event) => {
+      canStartDrag = !event.target.closest("input, select, button, textarea, a, summary");
+    });
+    card.addEventListener("dragstart", (event) => {
+      if (!canStartDrag) {
+        event.preventDefault();
+        return;
+      }
+      event.stopPropagation();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(RULE_CARD_DRAG_TYPE, JSON.stringify({
+        category,
+        id: rule.id,
+      }));
+      card.classList.add("dragging");
+    });
+    card.addEventListener("dragend", clearStyles);
+    card.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer.types.includes(RULE_CARD_DRAG_TYPE)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
+      card.classList.toggle("drop-before", !after);
+      card.classList.toggle("drop-after", after);
+    });
+    card.addEventListener("drop", (event) => {
+      const payload = parseRuleDragPayload(event, RULE_CARD_DRAG_TYPE);
+      if (payload?.category !== category || payload.id === rule.id) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const state = ruleCategoryState(category);
+      const moved = state.rules.find((candidate) => candidate.id === payload.id);
+      if (!moved) {
+        return;
+      }
+      moved.groupId = rule.groupId;
+      let reordered = orderBookmarkingRulesByGroup(state.rules, state.groups);
+      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
+      reordered = reorderBookmarkingRules(reordered, moved.id, rule.id, after);
+      clearStyles();
+      saveRuleCategory(category, reordered, state.groups);
+    });
+    card.addEventListener("contextmenu", (event) => showRuleContextMenu(event, category, rule));
+  }
+
+  const groupIds = new Set(groups.map((group) => group.id));
+  const makeSection = (group) => {
+    const section = document.createElement("section");
+    section.className = "bookmarking-rule-group";
+    section.dataset.groupId = group?.id ?? "";
+    const list = document.createElement("div");
+    list.className = "bookmarking-rule-group-list";
+    const grouped = rules.filter((rule) =>
+      group ? rule.groupId === group.id : !groupIds.has(rule.groupId)
+    );
+    if (grouped.length) {
+      list.append(...grouped.map((rule) => cardById.get(rule.id)));
+    } else {
+      const empty = document.createElement("p");
+      empty.className = "bookmarking-rule-group-empty";
+      empty.textContent = "Drop rules here.";
+      list.append(empty);
+    }
+    section.addEventListener("dragover", (event) => {
+      if (event.dataTransfer.types.includes(RULE_CARD_DRAG_TYPE)) {
+        event.preventDefault();
+        section.classList.add("drop-inside");
+      } else if (group && event.dataTransfer.types.includes(RULE_GROUP_DRAG_TYPE)) {
+        event.preventDefault();
+        const after = event.clientY > section.getBoundingClientRect().top + section.offsetHeight / 2;
+        section.classList.toggle("drop-before", !after);
+        section.classList.toggle("drop-after", after);
+      }
+    });
+    section.addEventListener("dragleave", (event) => {
+      if (!section.contains(event.relatedTarget)) {
+        section.classList.remove("drop-inside");
+      }
+    });
+    section.addEventListener("drop", (event) => {
+      const rulePayload = parseRuleDragPayload(event, RULE_CARD_DRAG_TYPE);
+      if (rulePayload?.category === category) {
+        event.preventDefault();
+        const state = ruleCategoryState(category);
+        const moved = state.rules.find((candidate) => candidate.id === rulePayload.id);
+        if (moved) {
+          moved.groupId = group?.id;
+          const without = state.rules.filter((candidate) => candidate.id !== moved.id);
+          const groupedRules = without.filter((candidate) => candidate.groupId === group?.id);
+          const target = groupedRules.at(-1);
+          let reordered = orderBookmarkingRulesByGroup([...without, moved], state.groups);
+          if (target) {
+            reordered = reorderBookmarkingRules(reordered, moved.id, target.id, true);
+          }
+          clearStyles();
+          saveRuleCategory(category, reordered, state.groups);
+        }
+        return;
+      }
+      const groupPayload = parseRuleDragPayload(event, RULE_GROUP_DRAG_TYPE);
+      if (group && groupPayload?.category === category && groupPayload.id !== group.id) {
+        event.preventDefault();
+        const state = ruleCategoryState(category);
+        const reordered = [...state.groups];
+        const from = reordered.findIndex((candidate) => candidate.id === groupPayload.id);
+        const to = reordered.findIndex((candidate) => candidate.id === group.id);
+        if (from < 0 || to < 0) {
+          return;
+        }
+        const [moved] = reordered.splice(from, 1);
+        const targetIndex = reordered.findIndex((candidate) => candidate.id === group.id);
+        const after = event.clientY > section.getBoundingClientRect().top + section.offsetHeight / 2;
+        reordered.splice(targetIndex + (after ? 1 : 0), 0, moved);
+        clearStyles();
+        saveRuleCategory(category, state.rules, reordered);
+      }
+    });
+    if (!group) {
+      if (groups.length === 0) {
+        return list;
+      }
+      const header = document.createElement("header");
+      const title = document.createElement("strong");
+      title.textContent = "Ungrouped";
+      header.append(title);
+      section.append(header, list);
+      return section;
+    }
+    const header = document.createElement("header");
+    const fold = document.createElement("button");
+    fold.type = "button";
+    fold.className = "bookmarking-rule-group-fold";
+    fold.setAttribute("aria-label", `Collapse ${group.name}`);
+    const renderFold = () => {
+      const collapsed = collapsedBookmarkingRuleGroupIds.has(group.id);
+      section.classList.toggle("collapsed", collapsed);
+      fold.textContent = collapsed ? "▸" : "▾";
+      fold.setAttribute("aria-expanded", String(!collapsed));
+      fold.setAttribute("aria-label", `${collapsed ? "Expand" : "Collapse"} ${group.name}`);
+    };
+    fold.addEventListener("click", () => {
+      collapsedBookmarkingRuleGroupIds.has(group.id)
+        ? collapsedBookmarkingRuleGroupIds.delete(group.id)
+        : collapsedBookmarkingRuleGroupIds.add(group.id);
+      syncCollapsedRules();
+      renderFold();
+    });
+    renderFold();
+    const name = document.createElement("input");
+    name.className = "bookmarking-rule-group-name";
+    name.value = group.name;
+    name.addEventListener("input", () => {
+      group.name = name.value;
+      ruleCategoryState(category).sync();
+    });
+    name.addEventListener("blur", () => {
+      if (!name.value.trim()) {
+        group.name = "New group";
+        name.value = group.name;
+        ruleCategoryState(category).sync();
+      }
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove group";
+    remove.addEventListener("click", () => {
+      const state = ruleCategoryState(category);
+      for (const rule of state.rules) {
+        if (rule.groupId === group.id) rule.groupId = undefined;
+      }
+      collapsedBookmarkingRuleGroupIds.delete(group.id);
+      syncCollapsedRules();
+      saveRuleCategory(category, state.rules, state.groups.filter((candidate) => candidate.id !== group.id));
+    });
+    const actions = document.createElement("div");
+    actions.className = "bookmarking-rule-group-actions";
+    actions.append(remove);
+    header.append(fold, name, actions);
+    let canStartGroupDrag = false;
+    header.addEventListener("pointerdown", (event) => {
+      canStartGroupDrag = !event.target.closest("input, button");
+    });
+    header.addEventListener("dragstart", (event) => {
+      if (!canStartGroupDrag) {
+        event.preventDefault();
+        return;
+      }
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(RULE_GROUP_DRAG_TYPE, JSON.stringify({ category, id: group.id }));
+      section.classList.add("dragging");
+    });
+    header.draggable = true;
+    header.addEventListener("dragend", clearStyles);
+    section.append(header, list);
+    return section;
+  };
+  return [makeSection(undefined), ...groups.map(makeSection)];
+}
+
 function renderPageRulesPage() {
-  if (pageRules.length === 0) {
+  if (pageRules.length === 0 && pageRuleGroups.length === 0) {
     const empty = document.createElement("p");
     empty.className = "rules-empty";
     empty.textContent = "No page rules. Add one to change bookmarked pages while they are open.";
     rulesPageList.replaceChildren(empty);
     return;
   }
-
-  const clearDragStyles = () => {
-    for (const card of rulesPageList.querySelectorAll(".page-rule-card")) {
-      card.classList.remove("dragging", "drop-before", "drop-after");
-    }
-  };
 
   const cards = pageRules.map((rule, index) => {
     const card = document.createElement("article");
@@ -1285,33 +1662,6 @@ function renderPageRulesPage() {
     const actions = document.createElement("div");
     actions.className = "rule-card-actions";
     actions.append(createRuleEnabledToggle(rule, () => syncPageRules()));
-    const dragHandle = document.createElement("button");
-    dragHandle.type = "button";
-    dragHandle.className = "rule-drag-handle";
-    dragHandle.draggable = true;
-    dragHandle.textContent = "⠿";
-    dragHandle.title = "Drag to reorder";
-    dragHandle.setAttribute("aria-label", `Drag ${rule.name} to reorder`);
-    dragHandle.addEventListener("dragstart", (event) => {
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData(PAGE_RULE_DRAG_TYPE, rule.id);
-      card.classList.add("dragging");
-    });
-    dragHandle.addEventListener("dragend", clearDragStyles);
-    actions.append(dragHandle);
-    for (const [label, offset] of [["↑", -1], ["↓", 1]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.disabled = index + offset < 0 || index + offset >= pageRules.length;
-      button.setAttribute("aria-label", `Move ${rule.name} ${offset < 0 ? "up" : "down"}`);
-      button.addEventListener("click", () => {
-        const [moved] = pageRules.splice(index, 1);
-        pageRules.splice(index + offset, 0, moved);
-        syncPageRules({ renderPage: true });
-      });
-      actions.append(button);
-    }
     const duplicate = document.createElement("button");
     duplicate.type = "button";
     duplicate.className = "duplicate-rule";
@@ -1330,32 +1680,6 @@ function renderPageRulesPage() {
     });
     actions.append(duplicate, remove);
     header.append(fold, nameLabel, type, actions);
-
-    card.addEventListener("dragover", (event) => {
-      if (!event.dataTransfer.types.includes(PAGE_RULE_DRAG_TYPE)) {
-        return;
-      }
-      event.preventDefault();
-      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
-      card.classList.toggle("drop-before", !after);
-      card.classList.toggle("drop-after", after);
-    });
-    card.addEventListener("dragleave", (event) => {
-      if (!card.contains(event.relatedTarget)) {
-        card.classList.remove("drop-before", "drop-after");
-      }
-    });
-    card.addEventListener("drop", (event) => {
-      const draggedId = event.dataTransfer.getData(PAGE_RULE_DRAG_TYPE);
-      if (!draggedId) {
-        return;
-      }
-      event.preventDefault();
-      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
-      pageRules = reorderPageRules(pageRules, draggedId, rule.id, after);
-      clearDragStyles();
-      syncPageRules({ renderPage: true });
-    });
 
     const fields = document.createElement("div");
     fields.className = "rule-fields page-rule-fields";
@@ -1664,11 +1988,13 @@ function renderPageRulesPage() {
     card.append(header, fields, note, error);
     return card;
   });
-  rulesPageList.replaceChildren(...cards);
+  rulesPageList.replaceChildren(
+    ...renderGroupedRuleCards("page", pageRules, cards, pageRuleGroups),
+  );
 }
 
 function renderBookmarkingRulesPage() {
-  if (bookmarkingRules.length === 0) {
+  if (bookmarkingRules.length === 0 && bookmarkingRuleGroups.length === 0) {
     const empty = document.createElement("p");
     empty.className = "rules-empty";
     empty.textContent = "No bookmarking rules. Add one to enrich bookmarks as they are saved.";
@@ -1676,7 +2002,7 @@ function renderBookmarkingRulesPage() {
     return;
   }
 
-  const cards = bookmarkingRules.map((rule, index) => {
+  const createCard = (rule, index) => {
     const card = document.createElement("article");
     card.className = "global-rule-card bookmarking-rule-card";
     card.dataset.ruleId = rule.id;
@@ -1704,33 +2030,6 @@ function renderBookmarkingRulesPage() {
     const actions = document.createElement("div");
     actions.className = "rule-card-actions";
     actions.append(createRuleEnabledToggle(rule, () => syncBookmarkingRules()));
-    const dragHandle = document.createElement("button");
-    dragHandle.type = "button";
-    dragHandle.className = "rule-drag-handle";
-    dragHandle.draggable = true;
-    dragHandle.textContent = "⠿";
-    dragHandle.title = "Drag to reorder";
-    dragHandle.setAttribute("aria-label", `Drag ${rule.name} to reorder`);
-    dragHandle.addEventListener("dragstart", (event) => {
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData(BOOKMARKING_RULE_DRAG_TYPE, rule.id);
-      card.classList.add("dragging");
-    });
-    dragHandle.addEventListener("dragend", clearBookmarkingRuleDragStyles);
-    actions.append(dragHandle);
-    for (const [label, offset] of [["↑", -1], ["↓", 1]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.disabled = index + offset < 0 || index + offset >= bookmarkingRules.length;
-      button.setAttribute("aria-label", `Move ${rule.name} ${offset < 0 ? "up" : "down"}`);
-      button.addEventListener("click", () => {
-        const [moved] = bookmarkingRules.splice(index, 1);
-        bookmarkingRules.splice(index + offset, 0, moved);
-        syncBookmarkingRules({ renderPage: true });
-      });
-      actions.append(button);
-    }
     const duplicate = document.createElement("button");
     duplicate.type = "button";
     duplicate.className = "duplicate-rule";
@@ -1746,37 +2045,12 @@ function renderBookmarkingRulesPage() {
     remove.textContent = "Remove";
     remove.addEventListener("click", () => {
       bookmarkingRules = bookmarkingRules.filter((candidate) => candidate.id !== rule.id);
+      collapsedRuleIds.delete(rule.id);
+      syncCollapsedRules();
       syncBookmarkingRules({ renderPage: true });
     });
     actions.append(remove);
     header.append(fold, nameLabel, type, actions);
-
-    card.addEventListener("dragover", (event) => {
-      if (!event.dataTransfer.types.includes(BOOKMARKING_RULE_DRAG_TYPE)) {
-        return;
-      }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = "move";
-      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
-      card.classList.toggle("drop-before", !after);
-      card.classList.toggle("drop-after", after);
-    });
-    card.addEventListener("dragleave", (event) => {
-      if (!card.contains(event.relatedTarget)) {
-        card.classList.remove("drop-before", "drop-after");
-      }
-    });
-    card.addEventListener("drop", (event) => {
-      const draggedId = event.dataTransfer.getData(BOOKMARKING_RULE_DRAG_TYPE);
-      if (!draggedId) {
-        return;
-      }
-      event.preventDefault();
-      const after = event.clientY > card.getBoundingClientRect().top + card.offsetHeight / 2;
-      bookmarkingRules = reorderBookmarkingRules(bookmarkingRules, draggedId, rule.id, after);
-      clearBookmarkingRuleDragStyles();
-      syncBookmarkingRules({ renderPage: true });
-    });
 
     const fields = document.createElement("div");
     fields.className = "rule-fields";
@@ -2049,13 +2323,24 @@ function renderBookmarkingRulesPage() {
     });
     card.append(header, fields, regexTester, error);
     return card;
-  });
-  rulesPageList.replaceChildren(...cards);
+  };
+
+  const cards = bookmarkingRules.map(
+    (rule) => createCard(rule, bookmarkingRules.indexOf(rule)),
+  );
+  rulesPageList.replaceChildren(
+    ...renderGroupedRuleCards(
+      "bookmarking",
+      bookmarkingRules,
+      cards,
+      bookmarkingRuleGroups,
+    ),
+  );
 }
 
 function renderGlobalRulesPage() {
   const rules = globalRuleList();
-  if (rules.length === 0) {
+  if (rules.length === 0 && organizationRuleGroups.length === 0) {
     const empty = document.createElement("p");
     empty.className = "rules-empty";
     empty.textContent = "No global rules. Add one to start shaping the bookmark view.";
@@ -2066,6 +2351,7 @@ function renderGlobalRulesPage() {
   const cards = rules.map((rule, index) => {
     const card = document.createElement("article");
     card.className = "global-rule-card";
+    card.dataset.ruleId = rule.id;
     const header = document.createElement("header");
 
     const fold = createRuleFoldButton(card, rule);
@@ -2084,21 +2370,6 @@ function renderGlobalRulesPage() {
     const actions = document.createElement("div");
     actions.className = "rule-card-actions";
     actions.append(createRuleEnabledToggle(rule, () => syncRulesAfterEdit()));
-    for (const [label, offset] of [["↑", -1], ["↓", 1]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.disabled = index + offset < 0 || index + offset >= rules.length;
-      button.setAttribute("aria-label", `Move ${rule.name} ${offset < 0 ? "up" : "down"}`);
-      button.addEventListener("click", () => {
-        const reordered = [...rules];
-        const [moved] = reordered.splice(index, 1);
-        reordered.splice(index + offset, 0, moved);
-        replaceGlobalRules(reordered);
-        syncRulesAfterEdit({ renderPage: true });
-      });
-      actions.append(button);
-    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "remove-rule";
@@ -2179,7 +2450,14 @@ function renderGlobalRulesPage() {
     card.append(header, fields, error);
     return card;
   });
-  rulesPageList.replaceChildren(...cards);
+  rulesPageList.replaceChildren(
+    ...renderGroupedRuleCards(
+      "organization",
+      rules,
+      cards,
+      organizationRuleGroups,
+    ),
+  );
 }
 
 function renderFolderRulesPage() {
@@ -2449,6 +2727,7 @@ function showRulesPage({ folderId, persist = true } = {}) {
   settingsNavigation.classList.remove("selected");
   settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = Boolean(folderId);
+  addRuleGroupButton.hidden = Boolean(folderId);
   const folder = folderId ? findNode(viewRoot, folderId) : undefined;
   rulesPageEyebrow.textContent = folderId ? "Folder rules" : "Global";
   rulesPageTitle.textContent = folderId ? folderName(folder) : "Organization Rules";
@@ -2483,6 +2762,7 @@ function showBookmarkingRulesPage({ persist = true } = {}) {
   settingsNavigation.classList.remove("selected");
   settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = false;
+  addRuleGroupButton.hidden = false;
   rulesPageEyebrow.textContent = "Global";
   rulesPageTitle.textContent = "Bookmarking Rules";
   rulesPageIntro.textContent = "Bookmarking rules run from top to bottom when the bookmark editor opens.";
@@ -2511,6 +2791,7 @@ function showPageRulesPage({ persist = true } = {}) {
   settingsNavigation.classList.remove("selected");
   settingsNavigation.removeAttribute("aria-current");
   addRuleButton.hidden = false;
+  addRuleGroupButton.hidden = false;
   rulesPageEyebrow.textContent = "Global";
   rulesPageTitle.textContent = "Page Rules";
   rulesPageIntro.textContent = "Page rules run from top to bottom on bookmarked pages. URL matching applies to every rule; indicator rules can also match raw or virtual bookmark paths.";
@@ -2537,6 +2818,7 @@ function showSettingsPage({ persist = true } = {}) {
   settingsNavigation.classList.add("selected");
   settingsNavigation.setAttribute("aria-current", "page");
   addRuleButton.hidden = true;
+  addRuleGroupButton.hidden = true;
   rulesPageEyebrow.textContent = "Appearance";
   rulesPageTitle.textContent = "Settings";
   rulesPageIntro.textContent = "Choose how rule-generated and manual virtual folders are identified.";
@@ -3122,8 +3404,11 @@ async function loadBookmarks() {
       selectedFolderId: savedFolderId,
       bookmarkSort,
       bookmarkRules,
+      organizationRuleGroups: savedOrganizationRuleGroups,
       bookmarkingRules: savedBookmarkingRules,
+      bookmarkingRuleGroups: savedBookmarkingRuleGroups,
       pageRules: savedPageRules,
+      pageRuleGroups: savedPageRuleGroups,
       manualFolders: savedManualFolders,
       virtualFolderStyle: savedVirtualFolderStyle,
       bookmarkViewMode,
@@ -3131,12 +3416,17 @@ async function loadBookmarks() {
       markdeckPage,
       markdeckRulesFolderId,
       collapsedFolderIds: savedCollapsedFolderIds,
+      collapsedRuleIds: savedCollapsedRuleIds,
+      collapsedBookmarkingRuleGroupIds: savedCollapsedBookmarkingRuleGroupIds,
     } = await chrome.storage.local.get([
       "selectedFolderId",
       "bookmarkSort",
       "bookmarkRules",
+      "organizationRuleGroups",
       "bookmarkingRules",
+      "bookmarkingRuleGroups",
       "pageRules",
+      "pageRuleGroups",
       "manualFolders",
       "virtualFolderStyle",
       "bookmarkViewMode",
@@ -3144,11 +3434,44 @@ async function loadBookmarks() {
       "markdeckPage",
       "markdeckRulesFolderId",
       "collapsedFolderIds",
+      "collapsedRuleIds",
+      "collapsedBookmarkingRuleGroupIds",
     ]);
     sortSettings = normalizeSortSettings(bookmarkSort);
     globalRules = ensureDefaultRules(bookmarkRules);
-    bookmarkingRules = normalizeBookmarkingRules(savedBookmarkingRules);
+    organizationRuleGroups = normalizeBookmarkingRuleGroups(savedOrganizationRuleGroups);
+    bookmarkingRuleGroups = normalizeBookmarkingRuleGroups(savedBookmarkingRuleGroups);
+    const bookmarkingGroupIds = new Set(bookmarkingRuleGroups.map((group) => group.id));
+    bookmarkingRules = orderBookmarkingRulesByGroup(
+      normalizeBookmarkingRules(savedBookmarkingRules).map((rule) => {
+        if (!rule.groupId || bookmarkingGroupIds.has(rule.groupId)) {
+          return rule;
+        }
+        const { groupId, ...ungroupedRule } = rule;
+        return ungroupedRule;
+      }),
+      bookmarkingRuleGroups,
+    );
     pageRules = normalizePageRules(savedPageRules);
+    pageRuleGroups = normalizeBookmarkingRuleGroups(savedPageRuleGroups);
+    const allRuleGroupIds = new Set([
+      ...organizationRuleGroups,
+      ...bookmarkingRuleGroups,
+      ...pageRuleGroups,
+    ].map((group) => group.id));
+    const normalizeGroupAssignments = (rules, groups) => {
+      const ids = new Set(groups.map((group) => group.id));
+      return orderBookmarkingRulesByGroup(rules.map((rule) => {
+        if (!rule.groupId || ids.has(rule.groupId)) {
+          return rule;
+        }
+        const { groupId, ...ungrouped } = rule;
+        return ungrouped;
+      }), groups);
+    };
+    replaceGlobalRules(normalizeGroupAssignments(globalRuleList(), organizationRuleGroups));
+    bookmarkingRules = normalizeGroupAssignments(bookmarkingRules, bookmarkingRuleGroups);
+    pageRules = normalizeGroupAssignments(pageRules, pageRuleGroups);
     manualFolders = normalizeManualFolders(savedManualFolders);
     virtualFolderStyle = normalizeVirtualFolderStyle(savedVirtualFolderStyle);
     viewMode = bookmarkViewMode === "plain" ? "plain" : "rules";
@@ -3160,6 +3483,20 @@ async function loadBookmarks() {
     collapsedFolderIds = new Set(
       Array.isArray(savedCollapsedFolderIds) ? savedCollapsedFolderIds : [],
     );
+    for (const id of Array.isArray(savedCollapsedRuleIds) ? savedCollapsedRuleIds : []) {
+      if (typeof id === "string") {
+        collapsedRuleIds.add(id);
+      }
+    }
+    for (
+      const id of Array.isArray(savedCollapsedBookmarkingRuleGroupIds)
+        ? savedCollapsedBookmarkingRuleGroupIds
+        : []
+    ) {
+      if (allRuleGroupIds.has(id)) {
+        collapsedBookmarkingRuleGroupIds.add(id);
+      }
+    }
     customIcons = await loadCustomIconRecords(chrome);
     syncSortControls();
     syncViewMode();
@@ -3167,11 +3504,26 @@ async function loadBookmarks() {
     if (JSON.stringify(bookmarkRules) !== JSON.stringify(globalRules)) {
       chrome.storage.local.set({ bookmarkRules: globalRules }).catch(console.error);
     }
+    if (
+      JSON.stringify(savedOrganizationRuleGroups ?? []) !==
+      JSON.stringify(organizationRuleGroups)
+    ) {
+      chrome.storage.local.set({ organizationRuleGroups }).catch(console.error);
+    }
     if (JSON.stringify(savedBookmarkingRules ?? []) !== JSON.stringify(bookmarkingRules)) {
       chrome.storage.local.set({ bookmarkingRules }).catch(console.error);
     }
+    if (
+      JSON.stringify(savedBookmarkingRuleGroups ?? []) !==
+      JSON.stringify(bookmarkingRuleGroups)
+    ) {
+      chrome.storage.local.set({ bookmarkingRuleGroups }).catch(console.error);
+    }
     if (JSON.stringify(savedPageRules) !== JSON.stringify(pageRules)) {
       chrome.storage.local.set({ pageRules }).catch(console.error);
+    }
+    if (JSON.stringify(savedPageRuleGroups ?? []) !== JSON.stringify(pageRuleGroups)) {
+      chrome.storage.local.set({ pageRuleGroups }).catch(console.error);
     }
     if (JSON.stringify(savedManualFolders ?? []) !== JSON.stringify(manualFolders)) {
       chrome.storage.local.set({ manualFolders }).catch(console.error);
@@ -3661,6 +4013,10 @@ document.addEventListener("pointerdown", (event) => {
   if (!contextMenu.contains(event.target)) {
     hideContextMenu();
   }
+  if (ruleContextMenu && !ruleContextMenu.contains(event.target)) {
+    ruleContextMenu.remove();
+    ruleContextMenu = undefined;
+  }
 });
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
@@ -3670,6 +4026,8 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     hideContextMenu();
+    ruleContextMenu?.remove();
+    ruleContextMenu = undefined;
     return;
   }
 
@@ -3800,7 +4158,11 @@ bookmarkList.addEventListener("keydown", (event) => {
     selectAllItems();
   }
 });
-window.addEventListener("blur", hideContextMenu);
+window.addEventListener("blur", () => {
+  hideContextMenu();
+  ruleContextMenu?.remove();
+  ruleContextMenu = undefined;
+});
 sortBy.addEventListener("change", saveSortControls);
 sortDirection.addEventListener("change", saveSortControls);
 sortBookmarksButton.addEventListener("click", () => {
@@ -3832,11 +4194,16 @@ folderRulesButton.addEventListener("click", () => {
 addRuleButton.addEventListener("click", () => {
   if (showingPageRulesPage) {
     pageRules.push(createPageRule());
+    pageRules = orderBookmarkingRulesByGroup(pageRules, pageRuleGroups);
     syncPageRules({ renderPage: true });
     return;
   }
   if (showingBookmarkingRulesPage) {
     bookmarkingRules.push(createBookmarkingRule());
+    bookmarkingRules = orderBookmarkingRulesByGroup(
+      bookmarkingRules,
+      bookmarkingRuleGroups,
+    );
     syncBookmarkingRules({ renderPage: true });
     return;
   }
@@ -3857,8 +4224,25 @@ addRuleButton.addEventListener("click", () => {
       repeat: false,
     },
   });
-  replaceGlobalRules(rules);
+  replaceGlobalRules(orderBookmarkingRulesByGroup(rules, organizationRuleGroups));
   syncRulesAfterEdit({ renderPage: true });
+});
+
+addRuleGroupButton.addEventListener("click", () => {
+  const category = showingPageRulesPage
+    ? "page"
+    : showingBookmarkingRulesPage
+      ? "bookmarking"
+      : "organization";
+  const state = ruleCategoryState(category);
+  const group = createBookmarkingRuleGroup();
+  state.groups.push(group);
+  saveRuleCategory(category, state.rules, state.groups);
+  const input = rulesPageList.querySelector(
+    `[data-group-id="${CSS.escape(group.id)}"] .bookmarking-rule-group-name`,
+  );
+  input?.focus();
+  input?.select();
 });
 
 loadBookmarks().then(() => {

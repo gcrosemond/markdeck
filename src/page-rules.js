@@ -196,6 +196,7 @@ export function changePageRuleType(rule, type) {
   const replacement = createPageRule(type, rule.id);
   replacement.name = rule.name;
   replacement.enabled = rule.enabled;
+  replacement.groupId = rule.groupId;
   replacement.config.matchType = rule.config.matchType;
   replacement.config.urlPattern = rule.config.urlPattern;
   Object.assign(replacement.config, pathConfig(rule.config));
@@ -215,6 +216,7 @@ export function normalizePageRules(value) {
       id: typeof rule.id === "string" ? rule.id : `page-rule-${index + 1}`,
       name: typeof rule.name === "string" ? rule.name : "Untitled page rule",
       enabled: rule.enabled !== false,
+      ...(typeof rule.groupId === "string" && rule.groupId && { groupId: rule.groupId }),
       type: rule.type,
       config: { ...sharedConfig(rule.config), ...pathConfig(rule.config) },
     };

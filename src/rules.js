@@ -131,6 +131,7 @@ export function normalizeRules(value) {
       id: rule.id,
       name: typeof rule.name === "string" ? rule.name : "Untitled rule",
       enabled: rule.enabled !== false,
+      ...(typeof rule.groupId === "string" && rule.groupId && { groupId: rule.groupId }),
       scope: normalizedScope,
       overrides: typeof rule.overrides === "string" ? rule.overrides : undefined,
       type: REGEX_VIRTUAL_FOLDER_TYPE,

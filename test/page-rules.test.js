@@ -88,6 +88,12 @@ test("migrates existing title rules to an all-paths condition", () => {
   );
 });
 
+test("preserves a rule group while normalizing page rules", () => {
+  const rule = createBookmarkTitlePageRule("title");
+  rule.groupId = "titles";
+  assert.equal(normalizePageRules([rule])[0].groupId, "titles");
+});
+
 test("reorders page rules", () => {
   const first = createBookmarkTitlePageRule("first");
   const second = createBookmarkIndicatorPageRule("second");

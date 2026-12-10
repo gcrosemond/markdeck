@@ -3,15 +3,44 @@ import test from "node:test";
 
 import {
   createBookmarkingRule,
+  createBookmarkingRuleGroup,
   createDestinationFolderRule,
   duplicateBookmarkingRule,
   findBookmarkDestination,
   inspectUrlRegex,
   matchesBookmarkingRuleUrl,
   normalizeBookmarkingRules,
+  normalizeBookmarkingRuleGroups,
+  orderBookmarkingRulesByGroup,
   reorderBookmarkingRules,
   validateBookmarkingRule,
 } from "../src/bookmarking-rules.js";
+
+test("normalizes named rule groups and drops duplicate ids", () => {
+  assert.deepEqual(normalizeBookmarkingRuleGroups([
+    createBookmarkingRuleGroup("images"),
+    { id: "images", name: "Duplicate" },
+    { id: "folders", name: "Folders" },
+  ]), [
+    { id: "images", name: "New group" },
+    { id: "folders", name: "Folders" },
+  ]);
+});
+
+test("orders ungrouped rules before named groups", () => {
+  const rules = [
+    { id: "folder", groupId: "folders" },
+    { id: "plain" },
+    { id: "image", groupId: "images" },
+  ];
+  assert.deepEqual(
+    orderBookmarkingRulesByGroup(rules, [
+      { id: "images", name: "Images" },
+      { id: "folders", name: "Folders" },
+    ]).map((rule) => rule.id),
+    ["plain", "image", "folder"],
+  );
+});
 
 test("normalizes CSS and XPath page-image rules", () => {
   assert.deepEqual(normalizeBookmarkingRules([
@@ -204,10 +233,12 @@ test("inspects numbered and named URL regex captures", () => {
 test("duplicates and reorders bookmarking rules", () => {
   const first = createBookmarkingRule("first");
   first.name = "Cover";
+  first.groupId = "images";
   const copy = duplicateBookmarkingRule(first, "copy");
   const third = createBookmarkingRule("third");
 
   assert.equal(copy.name, "Cover copy");
+  assert.equal(copy.groupId, "images");
   assert.notEqual(copy.config, first.config);
   assert.notEqual(copy.config.selectors, first.config.selectors);
   assert.notEqual(copy.config.selectors[0], first.config.selectors[0]);

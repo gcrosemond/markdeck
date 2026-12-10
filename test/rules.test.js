@@ -40,6 +40,12 @@ test("normalizes defaults and preserves an intentionally empty rule list", () =>
   ]);
 });
 
+test("preserves a group on global organization rules", () => {
+  const rule = createDefaultRules()[0];
+  rule.groupId = "folders";
+  assert.equal(normalizeRules([rule])[0].groupId, "folders");
+});
+
 test("migrates the two legacy actions to regex virtual-folder rules", () => {
   const migrated = normalizeRules([
     {

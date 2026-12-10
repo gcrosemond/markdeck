@@ -24,7 +24,11 @@
   let titleBeforePageRule;
   let bookmarkCue;
   let faviconRefreshTimer;
+  let pageRuleRefreshVersion = 0;
   let titleEdited = false;
+  let savedTitle = "";
+  let savedFolderId = "";
+  let editorDirty = false;
   let openVersion = 0;
 
   function renderEditorWidth() {
@@ -88,12 +92,13 @@
   }
 
   async function refreshPageRules() {
+    const version = ++pageRuleRefreshVersion;
     try {
       const response = await chrome.runtime.sendMessage({
         type: "markdeck:get-bookmark-status",
         faviconUrl: currentPageFaviconUrl(),
       });
-      if (response?.ok) {
+      if (version === pageRuleRefreshVersion && response?.ok) {
         applyPageRuleState(response);
       }
     } catch {
@@ -198,10 +203,36 @@
 
   function closeEditor() {
     openVersion += 1;
+    setEditorDirty(false);
     if (host) {
       host.hidden = true;
     }
     opening = false;
+  }
+
+  function warnAboutUnsavedBookmark(event) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+
+  function setEditorDirty(dirty) {
+    if (editorDirty === dirty) {
+      return;
+    }
+    editorDirty = dirty;
+    if (dirty) {
+      window.addEventListener("beforeunload", warnAboutUnsavedBookmark);
+    } else {
+      window.removeEventListener("beforeunload", warnAboutUnsavedBookmark);
+    }
+  }
+
+  function updateEditorDirty() {
+    setEditorDirty(
+      !bookmarkId ||
+      titleInput.value !== savedTitle ||
+      folderSelect.value !== savedFolderId,
+    );
   }
 
   function buildEditor() {
@@ -270,8 +301,10 @@
     titleInput = shadow.querySelector("input");
     titleInput.addEventListener("input", () => {
       titleEdited = true;
+      updateEditorDirty();
     });
     folderSelect = shadow.querySelector("select");
+    folderSelect.addEventListener("change", updateEditorDirty);
     urlLabel = shadow.querySelector(".url");
     status = shadow.querySelector(".status");
     saveButton = shadow.querySelector(".save");
@@ -429,6 +462,9 @@
     customImagePromise = undefined;
     overwriteImage = false;
     titleEdited = false;
+    savedTitle = document.title;
+    savedFolderId = "";
+    setEditorDirty(true);
     titleInput.value = document.title;
     folderSelect.replaceChildren();
     imageMatch.hidden = true;
@@ -450,6 +486,8 @@
         return;
       }
       bookmarkId = response.bookmarkId;
+      savedTitle = response.title;
+      savedFolderId = response.folderId;
       removeButton.hidden = !bookmarkId;
       removeButton.disabled = false;
       if (!titleEdited) {
@@ -463,6 +501,7 @@
         option.selected = folder.id === response.folderId;
         folderSelect.append(option);
       }
+      updateEditorDirty();
       const image = findPageImage(response.bookmarkingRules);
       if (image.url) {
         overwriteImage = image.rule.config.overwrite;

@@ -315,12 +315,18 @@ a {
   padding: 24px;
 }
 
-.rules-page > header > div {
+.rules-page > header > .rules-page-heading {
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.rules-page > header > .primary-button {
+.rules-page-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.rules-page-actions > button {
   flex: 0 0 auto;
   white-space: nowrap;
 }
@@ -471,25 +477,104 @@ a {
   outline: none;
 }
 
-.rule-card-actions .rule-drag-handle {
+.global-rule-card[draggable="true"],
+.bookmarking-rule-group > header[draggable="true"] {
   cursor: grab;
-  font-size: 17px;
 }
 
-.rule-card-actions .rule-drag-handle:active {
+.global-rule-card[draggable="true"]:active,
+.bookmarking-rule-group > header[draggable="true"]:active {
   cursor: grabbing;
 }
 
-.bookmarking-rule-card.dragging {
+.global-rule-card.dragging,
+.bookmarking-rule-group.dragging {
   opacity: 0.5;
 }
 
-.bookmarking-rule-card.drop-before {
+.global-rule-card.drop-before,
+.bookmarking-rule-group.drop-before {
   box-shadow: 0 -3px 0 #2f7656;
 }
 
-.bookmarking-rule-card.drop-after {
+.global-rule-card.drop-after,
+.bookmarking-rule-group.drop-after {
   box-shadow: 0 3px 0 #2f7656;
+}
+
+.bookmarking-rule-group {
+  display: grid;
+  gap: 10px;
+  border: 1px solid #d9ddda;
+  border-radius: 10px;
+  padding: 10px;
+  background: #f7f8f6;
+}
+
+.bookmarking-rule-group.drop-inside {
+  border-color: #2f7656;
+  box-shadow: inset 0 0 0 1px #2f7656;
+}
+
+.bookmarking-rule-group > header,
+.bookmarking-rule-group-actions,
+.bookmarking-rule-group-list {
+  display: flex;
+  align-items: center;
+}
+
+.bookmarking-rule-group > header {
+  gap: 8px;
+}
+
+.bookmarking-rule-group-name {
+  min-width: 160px;
+  flex: 1 1 auto;
+  border: 0;
+  padding: 4px 6px;
+  color: #343a36;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.bookmarking-rule-group-actions {
+  gap: 4px;
+}
+
+.bookmarking-rule-group-actions button,
+.bookmarking-rule-group-fold {
+  min-height: 28px;
+  border: 1px solid #d9ddda;
+  border-radius: 5px;
+  padding: 0 8px;
+  color: inherit;
+  background: #ffffff;
+  cursor: pointer;
+}
+
+.bookmarking-rule-group-fold {
+  width: 28px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.bookmarking-rule-group-list {
+  display: grid;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.bookmarking-rule-group.collapsed .bookmarking-rule-group-list {
+  display: none;
+}
+
+.bookmarking-rule-group-empty {
+  margin: 0;
+  padding: 10px;
+  color: #777e79;
+  font-size: 12px;
 }
 
 .rule-fields {
@@ -2086,6 +2171,20 @@ kbd {
 
   .global-rule-card {
     background: #19201c;
+  }
+
+  .bookmarking-rule-group {
+    border-color: #3a443e;
+    background: #171d19;
+  }
+
+  .bookmarking-rule-group-name {
+    color: #eef1ef;
+  }
+
+  .bookmarking-rule-group-actions button {
+    border-color: #3a443e;
+    background: #222a25;
   }
 
   .settings-fields select,

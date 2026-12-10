@@ -10,6 +10,38 @@ export const DESTINATION_FOLDER_RULE_TYPE = "destinationFolder";
 export const URL_MATCH_TYPES = MATCH_TYPES;
 export const IMAGE_SOURCE_TYPES = ["auto", "src", "background", "poster"];
 
+export function createBookmarkingRuleGroup(id = crypto.randomUUID()) {
+  return { id, name: "New group" };
+}
+
+export function normalizeBookmarkingRuleGroups(value) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const ids = new Set();
+  return value.flatMap((group, index) => {
+    const id = typeof group?.id === "string" && group.id ? group.id : `group-${index + 1}`;
+    if (ids.has(id)) {
+      return [];
+    }
+    ids.add(id);
+    return [{
+      id,
+      name: typeof group?.name === "string" && group.name.trim()
+        ? group.name
+        : "Untitled group",
+    }];
+  });
+}
+
+export function orderBookmarkingRulesByGroup(rules, groups) {
+  const groupIds = new Set(groups.map((group) => group.id));
+  return [
+    ...rules.filter((rule) => !groupIds.has(rule.groupId)),
+    ...groups.flatMap((group) => rules.filter((rule) => rule.groupId === group.id)),
+  ];
+}
+
 export function createBookmarkingRule(id = crypto.randomUUID()) {
   return {
     id,
@@ -64,6 +96,7 @@ export function changeBookmarkingRuleType(rule, type) {
     : createBookmarkingRule(rule.id);
   replacement.name = rule.name;
   replacement.enabled = rule.enabled;
+  replacement.groupId = rule.groupId;
   replacement.config.matchType = rule.config.matchType;
   replacement.config.urlPattern = rule.config.urlPattern;
   return replacement;
@@ -93,6 +126,7 @@ export function normalizeBookmarkingRules(value) {
           ? rule.name
           : type === DESTINATION_FOLDER_RULE_TYPE ? "Destination folder" : "Page image",
         enabled: rule.enabled !== false,
+        ...(typeof rule.groupId === "string" && rule.groupId && { groupId: rule.groupId }),
         type,
         config: type === DESTINATION_FOLDER_RULE_TYPE ? {
           ...shared,
